@@ -247,6 +247,19 @@ describe('queue reconnect semantics', () => {
     session.handleRunning(false)
     expect(session.getSnapshot().queue.map(row => row.id)).toEqual(['q-live'])
   })
+
+  it('keeps a Surface that races ahead of session/subscribed', () => {
+    const session = makeSession()
+    session.handleMuxEnvelope(rid('surface-before-subscribe'), {
+      type: 'generative-ui/surface',
+      sessionId: SID,
+      surface_id: 'surface-race',
+      surface_revision: 1,
+      surface: { protocol_version: '0.1', surface_id: 'surface-race', root: {} },
+    } as never)
+    session.handleMuxEnvelope(rid('subscribe-after-surface'), { type: 'session/subscribed', sessionId: SID, lastSeq: 0 })
+    expect(session.getSnapshot().surfaces).toMatchObject([{ surface_id: 'surface-race' }])
+  })
 })
 
 describe('manager buffering of queue snapshots', () => {

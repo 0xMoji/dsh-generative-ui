@@ -14,6 +14,7 @@ import type { SettingsApi } from './settings.ts'
 import type { CredentialsApi } from './credentials.ts'
 import type { LlmApi } from './llm.ts'
 import type { SubagentsApi } from './subagents.ts'
+import type { GenerativeUiAdminApi } from './generative-ui.ts'
 import type { RpcResponse } from './rpc.ts'
 
 /**
@@ -68,6 +69,12 @@ export interface RpcMethodMap {
   'settings.update': SettingsApi['update']
   'settings.replace': SettingsApi['replace']
   'settings.mutate': SettingsApi['mutate']
+  'generativeUi.interact': GenerativeUiAdminApi['interact']
+  'generativeUi.catalog': GenerativeUiAdminApi['catalog']
+  'generativeUi.saveDraft': GenerativeUiAdminApi['saveDraft']
+  'generativeUi.validate': GenerativeUiAdminApi['validate']
+  'generativeUi.publish': GenerativeUiAdminApi['publish']
+  'generativeUi.rollback': GenerativeUiAdminApi['rollback']
   'credentials.describe': CredentialsApi['describe']
   'credentials.set': CredentialsApi['set']
   'credentials.unset': CredentialsApi['unset']

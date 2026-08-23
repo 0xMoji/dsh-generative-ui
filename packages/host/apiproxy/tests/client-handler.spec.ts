@@ -26,6 +26,7 @@ function scriptedApi(overrides: {
   events?: Partial<ApiProxy['events']>
   goals?: Partial<ApiProxy['goals']>
   settings?: Partial<ApiProxy['settings']>
+  generativeUi?: Partial<ApiProxy['generativeUi']>
   credentials?: Partial<ApiProxy['credentials']>
   llm?: Partial<ApiProxy['llm']>
   respond?: ApiProxy['respond']
@@ -115,6 +116,14 @@ function scriptedApi(overrides: {
       replace: err,
       mutate: err,
       ...overrides.settings,
+    },
+    generativeUi: {
+      catalog: err,
+      saveDraft: err,
+      validate: err,
+      publish: err,
+      rollback: err,
+      ...overrides.generativeUi,
     },
     credentials: {
       describe: r => ok(r, { credentials: {} }),

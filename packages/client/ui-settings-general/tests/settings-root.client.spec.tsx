@@ -201,6 +201,16 @@ describe('SettingsPanel navigation', () => {
     expect(screen.queryByTestId('section-general')).toBeNull()
   })
 
+  it('opens the Plugins section in the wide settings workspace', () => {
+    mount({ rows: [
+      { id: 'general', order: 0, label: 'General' },
+      { id: 'plugins', order: 10, label: 'Plugins' },
+    ] })
+    openPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Plugins' }))
+    expect(screen.getByRole('dialog').className).toContain('pluginsWide')
+  })
+
   it('mounts onboarding steps in order and transfers ownership only on completion', () => {
     const { renderSlot } = mount()
     const first = renderSlot.mock.calls.find(call => call[0] === 'settings.onboarding')

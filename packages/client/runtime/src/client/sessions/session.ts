@@ -15,7 +15,7 @@ import { ConversationNodeAssembler } from './conversation-assembler.ts'
 import type { ConversationRuntime } from './conversation-assembler.ts'
 import type { ConversationEventInput, ConversationPublication } from '../contract/conversation.ts'
 import type {
-  ChatSnapshot, ComposerPhase, ConversationSnapshot, OpenState, PromptError,
+  ChatSnapshot, ComposerPhase, ConversationSnapshot, GenerativeUiSurfaceFrame, OpenState, PromptError,
 } from './conversation.ts'
 import { EMPTY_CHAT_SNAPSHOT } from './conversation.ts'
 import type { PendingInteraction } from './pending.ts'
@@ -81,6 +81,14 @@ export class Session implements SessionFace {
   private pending = new Map<string, PendingInteraction>()
   private pendingRev = 0
   private pendingCache: { rev: number; value: PendingInteraction[] } | null = null
+  /** Active committed Surfaces; close frames remove them from this projection. */
+  private readonly surfaces = new Map<string, GenerativeUiSurfaceFrame>()
+  /**
+   * Surface frames that arrive before the subscription fence. Prompt submission
+   * is allowed as soon as a Session exists, so a live commit can precede the
+   * host's subscribed frame; keep those frames through the reset boundary.
+   */
+  private readonly surfacesBeforeSubscribe = new Map<string, GenerativeUiSurfaceFrame>()
   /** Authoritative stream-only inbox snapshot; pending work never hits history. */
   private readonly queueMirror = new SessionQueueMirror()
   /** Session-owned business Context engine over the contiguous raw window. */
@@ -432,6 +440,7 @@ export class Session implements SessionFace {
     this.pending.clear()
     this.pendingRev++
     this.subscribedLastSeq = null
+    this.surfacesBeforeSubscribe.clear()
     this.liveBuffer = []
     this.notifier.markDirty()
     await this.open()
@@ -482,6 +491,28 @@ export class Session implements SessionFace {
         // stale mirror clears here — race-free against onConnected/resync
         // timing (clearing there could wipe a baseline that already landed).
         if (this.queueMirror.reset()) this.notifier.markDirty()
+        // Unlike session/queue, a `generative-ui/surface` frame is not a
+        // whole-set snapshot and the host has no empty Surface baseline in
+        // this protocol revision. Clearing here can erase a committed UI
+        // that arrived just before the fence, or one restored by a previous
+        // generation. Keep the projection and reconcile by idempotent Surface
+        // frames / explicit surface-closed frames instead.
+        const racedSurfaces = [...this.surfacesBeforeSubscribe.values()]
+        this.surfacesBeforeSubscribe.clear()
+        for (const surface of racedSurfaces) this.surfaces.set(surface.surface_id, surface)
+        if (racedSurfaces.length > 0) this.notifier.markDirty()
+        return
+      }
+      case 'generative-ui/surface': {
+        if (this.surfaces.get(frame.surface_id) === frame) return
+        this.surfaces.set(frame.surface_id, frame)
+        if (this.subscribedLastSeq === null) this.surfacesBeforeSubscribe.set(frame.surface_id, frame)
+        this.notifier.markDirty()
+        return
+      }
+      case 'generative-ui/surface-closed': {
+        this.surfacesBeforeSubscribe.delete(frame.surface_id)
+        if (this.surfaces.delete(frame.surface_id)) this.notifier.markDirty()
         return
       }
       case 'approval/requested': {
@@ -503,8 +534,20 @@ export class Session implements SessionFace {
         this.notifier.markDirty()
         return
       }
+      case 'generative-ui/requested': {
+        const { type: _type, sessionId: _sid, ...payload } = frame
+        this.mint(new PendingWait('generative-ui', rpcId, this.sessionId, payload, m => this.api.respond(m)))
+        this.notifier.markDirty()
+        return
+      }
       case 'question/resolved': {
         const item = this.pending.get(`q:${frame.questionRpcId}`)
+        if (item !== undefined) this.settle(item)
+        this.notifier.markDirty()
+        return
+      }
+      case 'generative-ui/resolved': {
+        const item = this.pending.get(`u:${frame.generativeUiRpcId}`)
         if (item !== undefined) this.settle(item)
         this.notifier.markDirty()
         return
@@ -744,6 +787,7 @@ export class Session implements SessionFace {
       partial: legacy.partial,
       runningCalls: legacy.runningCalls,
       pending: this.pendingCache.value,
+      surfaces: [...this.surfaces.values()],
       queue: this.queueMirror.snapshot(),
       running: this.running,
       subagent: this.address === undefined

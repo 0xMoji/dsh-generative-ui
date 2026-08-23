@@ -17,6 +17,7 @@ import type { CredentialsApi } from './credentials.ts'
 import type { LlmApi } from './llm.ts'
 import type { DownloadsApi } from './downloads.ts'
 import type { ClientResponse, RpcReceipt } from './rpc.ts'
+import type { GenerativeUiAdminApi } from './generative-ui.ts'
 
 /** Root interface of the unified API. New client-request domain = one new file pair + one field here + one map row. */
 export interface ApiProxy {
@@ -29,6 +30,8 @@ export interface ApiProxy {
   events: EventsApi
   goals: GoalsApi
   settings: SettingsApi
+  /** Host-side Design Registry and Management Studio API. */
+  generativeUi: GenerativeUiAdminApi
   credentials: CredentialsApi
   llm: LlmApi
   /** Host-only download surfaces (GET, no wire envelope); absent from IApiClient. */
@@ -65,6 +68,7 @@ export type { DownloadsApi } from './downloads.ts'
 export type { ApprovalResponsePayload } from './approvals.ts'
 
 export type { QuestionResponsePayload } from './questions.ts'
+export type { GenerativeUiAdminApi, GenerativeUiResponsePayload } from './generative-ui.ts'
 
 // ---- Message layer: narrow forms (domain-signature view) ----
 export type { RpcRequest, RpcResponse } from './rpc.ts'

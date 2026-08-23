@@ -1,0 +1,16 @@
+{
+  "extends": "../../../tsconfig.base.client.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "lib/types" },
+  "include": ["src"],
+  "references": [
+    { "path": "../../interaction/generative-ui" },
+    { "path": "../../api/remotes/tsconfig.client.json" },
+    { "path": "../../../vendor/cordis" },
+    { "path": "../../interaction/generative-ui" },
+    { "path": "../runtime" },
+    { "path": "../locale" },
+    { "path": "../ui-slots" },
+    { "path": "../ui-tool" },
+    { "path": "../../runtime-diagnostics/invariants" }
+  ]
+}

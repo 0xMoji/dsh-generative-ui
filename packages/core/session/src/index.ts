@@ -14,11 +14,12 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionId } from './types.ts'
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
-import type { CreateSessionOptions, EpochHeader, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SurfaceIntent, SurfaceEventType } from './types.ts'
+import type { CreateSessionOptions, EpochHeader, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventDescriptor, SessionEventMap, SessionEventType, SessionHeader, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { snapshotJsonValue } from './json.ts'
-import { deriveEventMessage, SurfaceManager } from './surface.ts'
+import { deriveEventMessage, foldSurface, SurfaceManager } from './surface.ts'
 import type { SessionSurface } from './surface.ts'
 import { foldRequestHeader } from './request-header.ts'
+import { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
 
 export * from './types.ts'
 export { SessionPreparation } from './preparation.ts'
@@ -33,6 +34,148 @@ export type { SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult } from '
 export { deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.ts'
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
 export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
+
+/** One event admitted by {@link Session.appendBatch}. */
+export interface SessionAppendDraft {
+  /** Event vocabulary key; external Plugin events use a namespaced string. */
+  readonly type: string
+  /** Lossless-JSON payload to snapshot into the log. */
+  readonly data: import('./json.ts').JsonValue
+  /** Surface placement for one of the three message-producing core events. */
+  readonly surface?: SurfaceIntent
+  /** Mark an informational external event as safe for an uninstalled reader to skip. */
+  readonly ignorable?: true
+}
+
+/** A registered external event descriptor with its normalized schema snapshot. */
+export interface RegisteredSessionEventDescriptor extends SessionEventDescriptor {
+  readonly payloadSchema: import('./json.ts').JsonValue
+}
+
+const EXTERNAL_EVENT_TYPE_PATTERN = /^[a-z][a-z0-9._-]*\/[a-z][a-z0-9._-]*$/
+const EXTERNAL_APPEND_TOKEN = Symbol('dsh-session-external-append')
+
+/**
+ * Registry for Plugin-owned Session event types.
+ *
+ * External events are always marked `ignorable: true`, so a Harness without
+ * the owning Plugin can still load the standard transcript. The registry
+ * validates the namespace, descriptor metadata, and payload before the event
+ * reaches the Session log.
+ * @typert object
+ */
+export class SessionEventRegistry {
+  private readonly descriptors = new Map<string, RegisteredSessionEventDescriptor>()
+
+  /**
+   * Register one external event descriptor.
+   * @param descriptor - the namespaced event metadata and validator.
+   * @returns a disposer that removes exactly this registration.
+   * @throws when the event type or descriptor metadata is invalid or already registered.
+   */
+  register(descriptor: SessionEventDescriptor): () => void {
+    if (!EXTERNAL_EVENT_TYPE_PATTERN.test(descriptor.type)
+      || KNOWN_SESSION_EVENT_TYPES.has(descriptor.type)) {
+      throw new Error(`external session event type "${descriptor.type}" must be namespaced and must not replace a core event`)
+    }
+    if (!Number.isSafeInteger(descriptor.dataVersion) || descriptor.dataVersion < 1) {
+      throw new Error(`external session event "${descriptor.type}" dataVersion must be a positive safe integer`)
+    }
+    if (descriptor.migrationOwner === '') {
+      throw new Error(`external session event "${descriptor.type}" migrationOwner must not be empty`)
+    }
+    if (typeof descriptor.validate !== 'function') {
+      throw new Error(`external session event "${descriptor.type}" must provide a validator`)
+    }
+    const schema = snapshotJsonValue(descriptor.payloadSchema)
+    if (schema === undefined) {
+      throw new Error(`external session event "${descriptor.type}" payloadSchema must be losslessly JSON-serializable`)
+    }
+    if (this.descriptors.has(descriptor.type)) {
+      throw new Error(`external session event "${descriptor.type}" is already registered`)
+    }
+    const registered = Object.freeze({
+      type: descriptor.type,
+      payloadSchema: schema,
+      dataVersion: descriptor.dataVersion,
+      migrationOwner: descriptor.migrationOwner,
+      validate: descriptor.validate,
+    }) as RegisteredSessionEventDescriptor
+    this.descriptors.set(registered.type, registered)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      if (this.descriptors.get(registered.type) === registered) this.descriptors.delete(registered.type)
+    }
+  }
+
+  /**
+   * Return a registered descriptor.
+   * @param type - the external event type.
+   * @returns the descriptor or `undefined` when the Plugin is not installed.
+   */
+  get(type: string): RegisteredSessionEventDescriptor | undefined {
+    return this.descriptors.get(type)
+  }
+
+  /**
+   * List registered descriptors in registration order.
+   * @returns immutable descriptor snapshots.
+   */
+  list(): RegisteredSessionEventDescriptor[] {
+    return [...this.descriptors.values()]
+  }
+
+  /**
+   * Validate and append an external event.
+   * @param session - the live or detached Session receiving the event.
+   * @param type - the registered external event type.
+   * @param payload - the event payload.
+   * @returns the ignorable event accepted by the Session log.
+   * @throws when the type is not registered or validation fails.
+   */
+  append(session: Session, type: string, payload: import('./json.ts').JsonValue): SessionEvent {
+    const descriptor = this.descriptors.get(type)
+    if (descriptor === undefined) throw new Error(`external session event "${type}" is not registered`)
+    const snapshot = snapshotJsonValue(payload)
+    if (snapshot === undefined) throw new Error(`external session event "${type}" payload is not losslessly JSON-serializable`)
+    descriptor.validate(snapshot)
+    return session.appendExternal(type, snapshot, EXTERNAL_APPEND_TOKEN)
+  }
+
+  /**
+   * Append one validated external fact together with one correlated core
+   * event. Both drafts are prevalidated before either enters the log; a
+   * failure therefore leaves the session unchanged. The companion is used by
+   * DSH bridges such as the Agent Inbox to retain the standard fallback when
+   * the owning Plugin is removed.
+   * @param session - the live or detached Session receiving both events.
+   * @param type - the registered external event type.
+   * @param payload - the external event payload.
+   * @param companion - the durable core fallback/correlation event.
+   * @returns the external event followed by its companion event.
+   */
+  appendCorrelated(
+    session: Session,
+    type: string,
+    payload: import('./json.ts').JsonValue,
+    companion: SessionAppendDraft,
+  ): readonly [SessionEvent, SessionEvent] {
+    const descriptor = this.descriptors.get(type)
+    if (descriptor === undefined) throw new Error(`external session event "${type}" is not registered`)
+    const snapshot = snapshotJsonValue(payload)
+    if (snapshot === undefined) throw new Error(`external session event "${type}" payload is not losslessly JSON-serializable`)
+    descriptor.validate(snapshot)
+    const events = session.appendBatch([
+      { type, data: snapshot, ignorable: true },
+      companion,
+    ])
+    const [first, second] = events
+    if (first === undefined || second === undefined) throw new Error('correlated session append did not produce two events')
+    return [first, second]
+  }
+}
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -83,6 +226,11 @@ declare module '@deepseek-ai/cordis' {
      * @mode parallel
      */
     'session/flush'(this: Scoped<Session>, session: Session): Promise<void> | void
+  }
+
+  interface Context {
+    /** Registry for external Plugin-owned Session events. */
+    sessionEventRegistry: SessionEventRegistry
   }
 }
 
@@ -606,52 +754,127 @@ export class Session {
     data: SessionEventMap[T],
     ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent] : []
   ): SessionEvent<T> {
-    const surfaceOpts: SurfaceIntent | undefined = opts[0]
-    const surfaceMetadata = {
-      ...surfaceOpts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: surfaceOpts.sourceEventSeqs },
-      ...surfaceOpts?.surfaceOp === undefined ? {} : { surfaceOp: surfaceOpts.surfaceOp },
-    }
-    const dataSnapshot = snapshotJsonValue(data)
-    if (dataSnapshot === undefined) {
-      throw new Error(`session event "${type}" carries non-JSON-serializable data`)
-    }
-    assertSupportedRequestHeader(type, dataSnapshot, `session event "${type}"`)
-    const surfaceMetadataSnapshot = snapshotJsonValue(surfaceMetadata)
-    if (surfaceMetadataSnapshot === undefined) {
-      throw new Error(`session event "${type}" carries non-JSON-serializable surface metadata`)
-    }
+    return this.appendInternal(type, data, opts[0]) as SessionEvent<T>
+  }
+
+  /**
+   * Atomically admit a small correlated event group. All payloads, event
+   * envelopes, surface transitions, and sequence numbers are validated before
+   * the first event is pushed. Observers are notified only after the complete
+   * group is in the log. This is the cross-package transaction seam used by a
+   * Plugin event plus a standard DSH fallback event.
+   * @param drafts - ordered events; the list must be non-empty.
+   * @returns the accepted immutable events in draft order.
+   * @internal
+   */
+  appendBatch(drafts: readonly SessionAppendDraft[]): readonly SessionEvent[] {
+    if (drafts.length === 0) throw new Error('session append batch must not be empty')
     const entry = attachments.get(this)
-    if (entry?.appending) {
-      throw new Error('session append cannot reenter while another append is being published')
+    if (entry?.appending) throw new Error('session append cannot reenter while another append is being published')
+    const events = drafts.map((draft, index) => this.prepareAppendEvent(draft, this.log.length + index))
+
+    // The incremental SurfaceManager handles the ordinary hot path. A batch
+    // is preflighted through the canonical full fold instead, so a replacement
+    // in a later draft sees earlier uncommitted drafts while the live log
+    // remains untouched until every draft is known to be valid.
+    if (events.length === 1) {
+      const [event] = events
+      if (event === undefined) throw new Error('session append batch produced no event')
+      this.surfaceManager.validateNext(event)
     }
-    const event = deepFreeze({
-      type,
-      seq: this.log.length,
-      time: Date.now(),
-      data: dataSnapshot,
-      ...(surfaceMetadataSnapshot as { surfaceOp?: unknown; sourceEventSeqs?: unknown }),
-    } as unknown as SessionEvent<T>)
-    this.surfaceManager.validateNext(event as SessionEvent)
+    else foldSurface([...this.log, ...events])
 
     if (entry !== undefined) entry.appending = true
     try {
-      let callbacks: SessionCallback[] | undefined
-      const callbackArgs: unknown[] = [this, event]
-      if (entry !== undefined) {
-        callbacks = collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...callbackArgs])
-      }
-      this.log.push(event as SessionEvent)
+      // Cordis dispatch performs the synchronous, pre-commit validation owned
+      // by invariant listeners. Resolve every callback snapshot before the
+      // first event is pushed, preserving the ordinary append veto contract
+      // while the batch still commits as one group. Listener bodies remain
+      // post-commit and contained, as they are on the single-event path.
+      const callbackGroups = entry === undefined
+        ? undefined
+        : events.map((event) => {
+          const callbackArgs: unknown[] = [this, event]
+          return collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...callbackArgs])
+        })
+      this.log.push(...events)
       this.eventsSnapshot = undefined
-      if (callbacks !== undefined && entry !== undefined) {
-        invokeContainedSessionObservers(entry.emitCtx, 'session/event', entry.id, callbackArgs, callbacks)
+      if (entry !== undefined) {
+        for (const [index, event] of events.entries()) {
+          const callbackArgs: unknown[] = [this, event]
+          const callbacks = callbackGroups?.[index] ?? []
+          invokeContainedSessionObservers(entry.emitCtx, 'session/event', entry.id, callbackArgs, callbacks)
+        }
       }
-      return event
+      return events
     } finally {
       if (entry !== undefined) {
         entry.appending = false
         if (entry.detachRequested && !entry.announcing) entry.detach()
       }
     }
+  }
+
+  /**
+   * Append one validated external event through the Session Event Registry.
+   * External events are log-only and always carry `ignorable: true`, allowing
+   * a Harness without the owning Plugin to load the standard transcript.
+   * @param type - the registered external event type.
+   * @param data - the already validated JSON payload.
+   * @returns the accepted external event.
+   * @internal The only caller is {@link SessionEventRegistry.append}; the
+   * module-private token prevents bypassing descriptor validation.
+   */
+  appendExternal(
+    type: string,
+    data: import('./json.ts').JsonValue,
+    token: typeof EXTERNAL_APPEND_TOKEN,
+  ): SessionEvent {
+    if (token !== EXTERNAL_APPEND_TOKEN) throw new Error('external session events must be appended through SessionEventRegistry')
+    return this.appendInternal(type, data, undefined, true)
+  }
+
+  /** Shared acceptance and publication path for typed and external events. */
+  private appendInternal(
+    type: string,
+    data: unknown,
+    surfaceOpts: SurfaceIntent | undefined,
+    ignorable?: true,
+  ): SessionEvent {
+    const draft: SessionAppendDraft = {
+      type,
+      data: data as import('./json.ts').JsonValue,
+      ...surfaceOpts === undefined ? {} : { surface: surfaceOpts },
+      ...ignorable === undefined ? {} : { ignorable },
+    }
+    const [event] = this.appendBatch([draft])
+    if (event === undefined) throw new Error('session append did not produce an event')
+    return event
+  }
+
+  /** Snapshot one uncommitted draft into its final event envelope. */
+  private prepareAppendEvent(draft: SessionAppendDraft, seq: number): SessionEvent {
+    const surfaceMetadata = {
+      ...draft.surface?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: draft.surface.sourceEventSeqs },
+      ...draft.surface?.surfaceOp === undefined ? {} : { surfaceOp: draft.surface.surfaceOp },
+    }
+    const dataSnapshot = snapshotJsonValue(draft.data)
+    if (dataSnapshot === undefined) {
+      throw new Error(`session event "${draft.type}" carries non-JSON-serializable data`)
+    }
+    assertSupportedRequestHeader(draft.type, dataSnapshot, `session event "${draft.type}"`)
+    const surfaceMetadataSnapshot = snapshotJsonValue(surfaceMetadata)
+    if (surfaceMetadataSnapshot === undefined) {
+      throw new Error(`session event "${draft.type}" carries non-JSON-serializable surface metadata`)
+    }
+    return deepFreeze({
+      type: draft.type,
+      seq,
+      time: Date.now(),
+      data: dataSnapshot,
+      ...(surfaceMetadataSnapshot as { surfaceOp?: unknown; sourceEventSeqs?: unknown }),
+      ...draft.ignorable === true ? { ignorable: true } : {},
+    } as unknown as SessionEvent)
   }
 
   /** Cached fold of the request-header events — see {@link requestHeader}. */
@@ -792,9 +1015,12 @@ export class SessionForkError extends Error {
 export class SessionStore extends Service {
   private store = new Map<SessionId, SessionEntry>()
   private counter = 0
+  /** Registry shared by Plugin consumers of this Session store. */
+  readonly eventRegistry: SessionEventRegistry = new SessionEventRegistry()
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
+    ctx.provide('sessionEventRegistry', this.eventRegistry)
     ctx.inject(['typert'], (typeCtx) => {
       typeCtx.typert.lookups.register('session', {
         parameter: 'session',

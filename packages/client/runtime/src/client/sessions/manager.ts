@@ -82,8 +82,10 @@ function bufferedRequestKey(envelope: RpcRequest<MuxFrame>): string | undefined 
   switch (frame.type) {
     case 'approval/requested': return `a:${frame.approvalId}`
     case 'question/requested': return `q:${envelope.rpcId}`
+    case 'generative-ui/requested': return `u:${envelope.rpcId}`
+    case 'generative-ui/surface': return `s:${frame.surface_id}`
     case 'session/queue': return 'queue'
-    /* v8 ignore next -- pendingBuffers contains only the three frame types above. */
+    /* v8 ignore next -- pendingBuffers contains only the four frame types above. */
     default: return undefined
   }
 }
@@ -105,9 +107,8 @@ function questionInteractionStatus(
 /** Instance cluster + frame entry + the session list. */
 export class SessionManager {
   private readonly sessions = new Map<SessionId, Session>()
-  /** Pre-instantiation buffer for answerable requests and the queued-turn snapshot, which history
-   *  cannot reconstruct on open. Live requests remain until resolution; queue and replay duplicates
-   *  compact by identity. Instantiation replays and clears it, while removal drops it. */
+  /** Pre-instantiation buffer for answerable requests, queue snapshots, and committed Surface frames;
+   *  history cannot reconstruct the first two and a Surface baseline must not be dropped before open. */
   private readonly pendingBuffers = new Map<SessionId, RpcRequest<MuxFrame>[]>()
   /** Outstanding answerable interactions per session, keyed by their stable request identity.
    *  Manager-owned rather than read off Session instances because the sidebar must light up for
@@ -274,7 +275,7 @@ export class SessionManager {
     if (session === undefined) {
       session = this.createSession(sessionId)
       this.sessions.set(sessionId, session)
-      // Replay approval/question/queued frames buffered before instantiation (rpcId
+      // Replay approval/question/GenUI/queued frames buffered before instantiation (rpcId
       // verbatim, same semantics as the subscribed baseline replay). Replay happens
       // BEFORE the running-bit sync: a not-running summary must sweep replayed queue
       // rows the same way a live status flip would (their retirement events dropped
@@ -723,7 +724,10 @@ export class SessionManager {
       // New mux-generation baseline: discard the previous queue snapshot.
       // The host omits session/queue when the live queue is empty, so retaining
       // it could replay stale work when the Session is instantiated later.
-      // This is the same re-baseline signal Session uses for its own mirror.
+      // A committed Surface is different: it is durable projection state and
+      // can race this fence while a prompt is submitted immediately after a
+      // session opens. Keep it until Session consumes it or a close frame
+      // removes it; the host's active Surface baseline will converge it later.
       const buffered = this.pendingBuffers.get(frame.sessionId)
       if (buffered !== undefined) {
         const kept = buffered.filter(item => item.payload.type !== 'session/queue')
@@ -747,6 +751,12 @@ export class SessionManager {
       )
     } else if (frame.type === 'question/resolved') {
       this.resolvePending(frame.sessionId, `q:${frame.questionRpcId}`)
+    } else if (frame.type === 'generative-ui/requested') {
+      // The list has no dedicated GenUI badge yet; question is the generic
+      // "user input is required" status until the list surface gains one.
+      this.trackPending(frame.sessionId, `u:${envelope.rpcId}`, 'question')
+    } else if (frame.type === 'generative-ui/resolved') {
+      this.resolvePending(frame.sessionId, `u:${frame.generativeUiRpcId}`)
     }
     const session = this.sessions.get(frame.sessionId)
     if (session === undefined) {
@@ -758,11 +768,17 @@ export class SessionManager {
       switch (frame.type) {
         case 'approval/requested':
         case 'question/requested':
+        case 'generative-ui/requested':
+        case 'generative-ui/surface':
         case 'session/queue': {
           const buffer = this.pendingBuffers.get(frame.sessionId) ?? []
           const key = frame.type === 'approval/requested'
             ? `a:${frame.approvalId}`
-            : frame.type === 'question/requested' ? `q:${envelope.rpcId}` : 'queue'
+            : frame.type === 'question/requested'
+              ? `q:${envelope.rpcId}`
+              : frame.type === 'generative-ui/requested'
+                ? `u:${envelope.rpcId}`
+                : frame.type === 'generative-ui/surface' ? `s:${frame.surface_id}` : 'queue'
           const prior = buffer.findIndex(item => bufferedRequestKey(item) === key)
           if (prior === -1) buffer.push(envelope)
           else buffer[prior] = envelope
@@ -770,15 +786,24 @@ export class SessionManager {
           return
         }
         case 'approval/resolved':
-        case 'question/resolved': {
+        case 'question/resolved':
+        case 'generative-ui/resolved': {
           const buffer = this.pendingBuffers.get(frame.sessionId)
           if (buffer === undefined) return
           const key = frame.type === 'approval/resolved'
             ? `a:${frame.approvalId}`
-            : `q:${frame.questionRpcId}`
+            : frame.type === 'question/resolved' ? `q:${frame.questionRpcId}` : `u:${frame.generativeUiRpcId}`
           const prior = buffer.findIndex(item => bufferedRequestKey(item) === key)
           if (prior !== -1) buffer.splice(prior, 1)
           if (buffer.length === 0) this.pendingBuffers.delete(frame.sessionId)
+          return
+        }
+        case 'generative-ui/surface-closed': {
+          const buffer = this.pendingBuffers.get(frame.sessionId)
+          if (buffer === undefined) return
+          const kept = buffer.filter(item => bufferedRequestKey(item) !== `s:${frame.surface_id}`)
+          if (kept.length === 0) this.pendingBuffers.delete(frame.sessionId)
+          else if (kept.length !== buffer.length) this.pendingBuffers.set(frame.sessionId, kept)
           return
         }
         default:
@@ -891,7 +916,9 @@ export class SessionManager {
     }
     for (const [sessionId, buffer] of [...this.pendingBuffers]) {
       const kept = buffer.filter(item =>
-        item.payload.type !== 'approval/requested' && item.payload.type !== 'question/requested')
+        item.payload.type !== 'approval/requested'
+        && item.payload.type !== 'question/requested'
+        && item.payload.type !== 'generative-ui/requested')
       if (kept.length === buffer.length) continue
       if (kept.length === 0) this.pendingBuffers.delete(sessionId)
       else this.pendingBuffers.set(sessionId, kept)

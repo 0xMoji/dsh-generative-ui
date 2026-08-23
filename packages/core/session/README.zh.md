@@ -10,6 +10,8 @@
 
 创建并持有事件溯源的 `Session` 实例。这里有意不实现持久化：插件订阅 `session/event`，在 `session/flush` 时刷新，并可镜像成对的 `session/created`／`session/disposed` 生命周期。
 
+存储还提供 `ctx.sessionEventRegistry`。Plugin Bundle 可以注册带 JSON payload schema、数据版本、迁移所有者和校验器的命名空间外部事件，再通过 `ctx.sessionEventRegistry.append(session, type, payload)` 追加。这些事件始终带有 `ignorable: true`，因此移除所属插件不会导致标准 transcript 无法读取；安装了插件的读取器仍然可以投影这些事件。
+
 ### 公共 API
 
 - `ctx.sessions.create(id?, { seed?, meta? }?)` 校验持久种子／头部数据并生成脱离副本，补齐版本和 id，在未提供 `createdAt` 时使用当前时间，发布会话并将其绑定到调用方 fiber。持久化重建会提供原始的 `createdAt`、`seedLength` 和 `delegationDepth`。
@@ -17,6 +19,7 @@
 - `ctx.sessions.fork(source, boundary?, childSessionId?): Session`：解析实时会话对象或 id，选取截至 `boundary` 事件序号（含该事件）的种子（默认为当前最后一个事件），要求所选前缀结束时没有开放轮次，再创建带谱系元数据的实时子会话。
 - `ctx.sessions.get(id: SessionId): Session | undefined`
 - `ctx.sessions.list(): Session[]`
+- `ctx.sessionEventRegistry.register(descriptor)`／`get(type)`／`list()`／`append(session, type, payload)`：注册并追加经过 JSON payload 校验的、由插件所有的命名空间可忽略事件；注册返回幂等 disposer。`appendCorrelated(...)` 会预校验一个外部事件及其一个 DSH 标准伴随事件，并将两者作为一个日志组提交。
 
 #### 高级：有序清理生命周期原语
 
@@ -37,6 +40,8 @@
 普通类（不是 Cordis 服务）。活跃会话通过 `ctx.sessions.create()` 创建，脱离态的回放或检查会话通过 `Session.create()` 创建；脱离态工厂不会发布生命周期事件，也不会将会话绑定到 fiber。
 
 - `session.append(type, data, opts?)` 会为持久数据和 surface 元数据制作快照并冻结它们，校验标记形态、被引用的源事件 seq、替换覆盖完整性，以及仅修改内容的单个 `tool/result` 重写，随后同步提交，再在彼此独立的失败收容下通知观察者。对已挂接会话的重入追加会被拒绝，运行时检查也覆盖扩宽后的联合类型和已加载日志。
+- `session.appendBatch(drafts)` 是跨包小型相关事件组的原子边界：所有 draft（包括后续 surface transition）都会先完成快照与校验，第一条事件提交后才通知观察者。
+- `session.appendExternal(type, data)` 是 `SessionEventRegistry` 使用的内部准入路径；外部调用方必须先注册 descriptor，再通过 registry 追加，以避免绕过 payload 校验和 `ignorable: true` 标记。
 - `session.deriveMessages()` 对每个新的 surface 条目只做一次增量投影，并返回一个新数组，其中包含这些条目存储的完整、带标识且冻结的消息。assistant 消息的模型来源会保留生成该消息的提供方和模型，以及适配器私有回放状态。surface 重写会重建投影；不存在原始日志回退。
 - `session.deriveEventMessage(event)` 是重建和请求检查使用的规范逐事件投影。
 - `session.surface` 暴露只读 `SessionSurface` 视图，由会话唯一的增量 surface 管理器所有；每次提交重写，`replaceGeneration` 都会变化。

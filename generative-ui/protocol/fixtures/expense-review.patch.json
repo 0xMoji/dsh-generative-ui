@@ -1,0 +1,11 @@
+{
+  "protocol_version": "0.1",
+  "patch_id": "patch-expense-review-submit-001",
+  "surface_id": "expense-review-2026-08-20",
+  "base_revision": 0,
+  "operations": [
+    { "op": "set_state", "path": "/review_status", "value": "submitted" },
+    { "op": "set_state", "path": "/approved_expense_ids", "value": ["exp-001", "exp-002", "exp-003"] },
+    { "op": "set_status", "status": "submitted" }
+  ]
+}

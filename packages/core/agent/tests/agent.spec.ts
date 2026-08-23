@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { Context, Service, symbols } from '@deepseek-ai/cordis'
 import { createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId, type JsonValue, type UserMessage } from '@deepseek-ai/dsh-session'
 import AgentRegistry, {
   agentEvents,
   Inbox,
@@ -39,6 +39,66 @@ function stubAgent(rawId: string, overrides: Partial<Agent> = {}): Agent {
 }
 
 describe('Inbox', () => {
+  it('commits an external event and Inbox fallback together', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('correlated-inbox'))
+    ctx.sessionEventRegistry.register({
+      type: 'ui/interaction',
+      payloadSchema: { type: 'object' },
+      dataVersion: 1,
+      migrationOwner: 'test',
+      validate(payload: JsonValue): void {
+        if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) throw new Error('object required')
+      },
+    })
+    const inbox = new Inbox(session, { inserted: () => {}, discarded: () => {}, claimed: () => {} })
+    const message = createUserMessage({
+      content: [{ type: 'text', text: 'approve invoice 42' }],
+      source: { kind: 'plugin', plugin: 'generative-ui' },
+    })
+
+    const result = inbox.spliceWithExternalEvent(
+      ctx.sessionEventRegistry,
+      { type: 'ui/interaction', payload: { surfaceId: 'surface-1', actionId: 'approve' } },
+      'next-turn',
+      Infinity,
+      0,
+      [message],
+    )
+
+    expect(result.external).toMatchObject({ type: 'ui/interaction', ignorable: true, seq: 0 })
+    expect(result.inbox).toMatchObject({ type: 'agent/inbox/spliced', seq: 1 })
+    expect(inbox.nextTurn).toEqual([message])
+    expect(session.events.map(event => event.type)).toEqual(['ui/interaction', 'agent/inbox/spliced'])
+  })
+
+  it('rejects a correlated append before either event or projection changes', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('correlated-inbox-reject'))
+    ctx.sessionEventRegistry.register({
+      type: 'ui/interaction',
+      payloadSchema: { type: 'object' },
+      dataVersion: 1,
+      migrationOwner: 'test',
+      validate(): void { throw new Error('invalid interaction') },
+    })
+    const inbox = new Inbox(session, { inserted: () => {}, discarded: () => {}, claimed: () => {} })
+    const message = createUserMessage({ content: [{ type: 'text', text: 'do not enqueue' }], source: { kind: 'user' } })
+
+    expect(() => inbox.spliceWithExternalEvent(
+      ctx.sessionEventRegistry,
+      { type: 'ui/interaction', payload: {} },
+      'next-turn',
+      Infinity,
+      0,
+      [message],
+    )).toThrow('invalid interaction')
+    expect(session.events).toEqual([])
+    expect(inbox.nextTurn).toEqual([])
+  })
+
   it('rejects an invalid durable splice during reconstruction', () => {
     const session = Session.create(SessionId('invalid-inbox-replay'))
     session.append('agent/inbox/spliced', {

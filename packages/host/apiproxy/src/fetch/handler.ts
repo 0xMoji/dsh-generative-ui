@@ -61,6 +61,14 @@ import {
   settingsReplaceRequestSchema, settingsUpdateRequestSchema,
 } from '../api/settings.schema.ts'
 import {
+  generativeUiInteractRequestSchema,
+  generativeUiCatalogRequestSchema,
+  generativeUiPublishRequestSchema,
+  generativeUiRollbackRequestSchema,
+  generativeUiSaveDraftRequestSchema,
+  generativeUiValidateRequestSchema,
+} from '../api/generative-ui.schema.ts'
+import {
   credentialsDescribeRequestSchema, credentialsSetRequestSchema, credentialsUnsetRequestSchema,
 } from '../api/credentials.schema.ts'
 import { llmDiscoverModelsRequestSchema, llmModelsRequestSchema, llmProvidersRequestSchema } from '../api/llm.schema.ts'
@@ -134,6 +142,12 @@ const UNARY_ROUTES: UnaryRoutes = {
   'settings.update': { schema: settingsUpdateRequestSchema, invoke: (api, r) => api.settings.update(r) },
   'settings.replace': { schema: settingsReplaceRequestSchema, invoke: (api, r) => api.settings.replace(r) },
   'settings.mutate': { schema: settingsMutateRequestSchema, invoke: (api, r) => api.settings.mutate(r) },
+  'generativeUi.interact': { schema: generativeUiInteractRequestSchema, invoke: (api, r) => api.generativeUi.interact(r) },
+  'generativeUi.catalog': { schema: generativeUiCatalogRequestSchema, invoke: (api, r) => api.generativeUi.catalog(r) },
+  'generativeUi.saveDraft': { schema: generativeUiSaveDraftRequestSchema, invoke: (api, r) => api.generativeUi.saveDraft(r) },
+  'generativeUi.validate': { schema: generativeUiValidateRequestSchema, invoke: (api, r) => api.generativeUi.validate(r) },
+  'generativeUi.publish': { schema: generativeUiPublishRequestSchema, invoke: (api, r) => api.generativeUi.publish(r) },
+  'generativeUi.rollback': { schema: generativeUiRollbackRequestSchema, invoke: (api, r) => api.generativeUi.rollback(r) },
   'credentials.describe': { schema: credentialsDescribeRequestSchema, invoke: (api, r) => api.credentials.describe(r) },
   'credentials.set': { schema: credentialsSetRequestSchema, invoke: (api, r) => api.credentials.set(r) },
   'credentials.unset': { schema: credentialsUnsetRequestSchema, invoke: (api, r) => api.credentials.unset(r) },

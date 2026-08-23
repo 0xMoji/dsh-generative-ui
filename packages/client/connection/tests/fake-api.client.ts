@@ -212,6 +212,15 @@ export class FakeApiClient implements IApiClient {
     mutate: payload => this.record('settings.mutate', payload, Promise.resolve(ok({ ns: 'fake', schema: {}, value: {}, applies: 'live' as const, secrets: [], revision: 0 }))),
   }
 
+  /** Generative UI is not exercised by connection tests; keep the carrier face complete. */
+  readonly generativeUi: IApiClient['generativeUi'] = {
+    catalog: payload => this.record('generativeUi.catalog', payload, Promise.resolve(ok(undefined as never))),
+    saveDraft: payload => this.record('generativeUi.saveDraft', payload, Promise.resolve(ok(undefined as never))),
+    validate: payload => this.record('generativeUi.validate', payload, Promise.resolve(ok(undefined as never))),
+    publish: payload => this.record('generativeUi.publish', payload, Promise.resolve(ok(undefined as never))),
+    rollback: payload => this.record('generativeUi.rollback', payload, Promise.resolve(ok(undefined as never))),
+  }
+
   readonly credentials: IApiClient['credentials'] = {
     describe: payload => this.record('credentials.describe', payload, Promise.resolve(ok({ credentials: {} }))),
     set: payload => this.record('credentials.set', payload, Promise.resolve(ok({}))),

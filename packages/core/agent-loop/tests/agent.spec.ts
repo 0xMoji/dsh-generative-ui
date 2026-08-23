@@ -26,6 +26,41 @@ function send(agent: Agent, text: string): void {
 }
 
 describe('Agent', () => {
+  it('accepts a correlated external UI event and wakes once', async () => {
+    const adapter = new MockAdapter([textResponse('received')])
+    const ctx = await harness(adapter)
+    const agent = ctx.agentLoop.create(SessionId('external-input'), { provider: 'mock', model: 'mock' })
+    ctx.sessionEventRegistry.register({
+      type: 'ui/interaction',
+      payloadSchema: { type: 'object' },
+      dataVersion: 1,
+      migrationOwner: 'test',
+      validate(): void {},
+    })
+    const statuses: string[] = []
+    ctx.on('agent/status', ({ agent: subject, status }) => {
+      if (subject === agent) statuses.push(status)
+    })
+
+    agent.acceptExternalInput?.(
+      { type: 'ui/interaction', payload: { surfaceId: 'surface-1', actionId: 'approve' } },
+      createUserMessage({
+        content: [{ type: 'text', text: 'The user approved the invoice.' }],
+        source: { kind: 'plugin', plugin: 'generative-ui' },
+      }),
+      'next-turn',
+      true,
+    )
+    await agent.whenIdle()
+
+    expect(agent.session.events.slice(0, 2).map(event => event.type)).toEqual([
+      'ui/interaction',
+      'agent/inbox/spliced',
+    ])
+    expect(statuses).toEqual(['running', 'idle'])
+    expect(adapter.requests).toHaveLength(1)
+  })
+
   it('idle inject() durably stages context without opening a turn', async () => {
     const adapter = new MockAdapter([textResponse('ok')])
     const ctx = await harness(adapter)

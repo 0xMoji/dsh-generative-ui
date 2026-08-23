@@ -1,0 +1,8 @@
+{
+  "id": "accounting-monthly-close",
+  "intent": "Review the monthly close, highlight exceptions, and ask for approval only after the evidence is visible.",
+  "domain": "accounting",
+  "required_capabilities": ["metric", "chart", "table", "evidence", "approval"],
+  "preferred_placement": "workspace",
+  "acceptance": ["exception is visible", "evidence is attributable", "approval is explicit"]
+}

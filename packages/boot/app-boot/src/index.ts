@@ -29,6 +29,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export {
+  claimDshProfileIdentity,
   composeEntries,
   DEFAULT_PROFILE_BUNDLES,
   healProfilesModuleFallback,
@@ -48,6 +49,18 @@ export {
   type ProfileLayer,
   type ProfileManifest,
 } from './profile.ts'
+
+export {
+  createDshProfileContext,
+  createDshProfileId,
+  dshProfileContextOf,
+  DSH_PROFILE_CONTEXT_KEY,
+  DSH_PROFILE_CONTEXT_VERSION,
+  parseDshProfileId,
+  type DshAppScopeId,
+  type DshProfileContext,
+  type DshProfileId,
+} from './profile-context.ts'
 
 /**
  * Resolve the config to boot. Replay swaps a `cordis.yml` basename for

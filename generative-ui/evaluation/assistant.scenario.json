@@ -1,0 +1,8 @@
+{
+  "id": "assistant-trip-planner",
+  "intent": "Collect the missing trip constraints, summarize the proposed plan, and ask the user to confirm it.",
+  "domain": "assistant",
+  "required_capabilities": ["summary", "form", "select", "status", "actions"],
+  "preferred_placement": "inline",
+  "acceptance": ["missing inputs are obvious", "draft values remain local until submit", "confirmation is typed"]
+}

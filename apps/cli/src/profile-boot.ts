@@ -19,7 +19,10 @@ import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import {
   boot,
+  claimDshProfileIdentity,
   composeEntries,
+  createDshProfileContext,
+  DSH_PROFILE_CONTEXT_KEY,
   healProfilesModuleFallback,
   installFailLoud,
   loadOptionalPatches,
@@ -206,6 +209,7 @@ function suppressShutdownError(ctx: Context, signal: AbortSignal, error: unknown
  */
 export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Context; shutdown: ProcessShutdown }> {
   const composed = composeProfile(options.profile, options.patchFiles)
+  const releaseProfileIdentity = claimDshProfileIdentity(composed.profile.id, composed.profile.dir)
   const app: { current?: Context } = {}
   const shutdown = createProcessShutdown(async () => { await app.current?.fiber.dispose() })
   const signalShutdown = new AbortController()
@@ -245,18 +249,32 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
   ])
   // Cloned for the same insert-aliasing reason as composeLive: the boot
   // application must not mutate the objects later reloads recompose from.
-  const ctx = await boot(NAME, rootConfig, structuredClone(allPatches(composed)), (hostCtx) => {
-    app.current = hostCtx
-    // Before any config-tree entry mounts, so plugins resolve all launch-time
-    // environment values from the same immutable provenance snapshot.
-    hostCtx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, options.environment)
-    // The command line and bounded exit request are launcher facts available
-    // to every app plugin that injects the argument snapshot.
-    provideCmdline(hostCtx, {
-      args: options.args,
-      exit: code => void shutdown.shutdown(code),
+  let ctx: Context
+  try {
+    ctx = await boot(NAME, rootConfig, structuredClone(allPatches(composed)), (hostCtx) => {
+      app.current = hostCtx
+      // Before any config-tree entry mounts, so plugins resolve all launch-time
+      // environment values from the same immutable provenance snapshot.
+      hostCtx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, options.environment)
+      // Profile identity is also available before any config-tree entry mounts.
+      // GenUI uses this app scope for portable artifacts; it must not derive one
+      // from the profile path or the process working directory.
+      hostCtx.provide(DSH_PROFILE_CONTEXT_KEY, createDshProfileContext(composed.profile.id, composed.profile.name))
+      // The command line and bounded exit request are launcher facts available
+      // to every app plugin that injects the argument snapshot.
+      provideCmdline(hostCtx, {
+        args: options.args,
+        exit: code => void shutdown.shutdown(code),
+      })
     })
-  })
+  } catch (error: unknown) {
+    releaseProfileIdentity()
+    throw error
+  }
+  // Keep the lease alive for the complete mounted app lifetime. If boot
+  // completes but a later startup hook tears the root down, the identity is
+  // released with that same Cordis fiber.
+  ctx.effect(() => releaseProfileIdentity, 'dsh profile identity lease')
   app.current = ctx
   // A surface can dispose the whole tree while boot or this post-boot watcher
   // setup is still in flight — a signal, or a fast one-shot's appExit. Loader

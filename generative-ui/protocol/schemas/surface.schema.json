@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentic-harness.dev/generative-ui/0.1/surface.schema.json",
+  "title": "Generative UI Surface",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "surface_id",
+    "component_pack",
+    "presentation",
+    "root",
+    "state",
+    "actions",
+    "fallback"
+  ],
+  "properties": {
+    "protocol_version": { "const": "0.1" },
+    "surface_id": { "$ref": "#/$defs/id" },
+    "component_pack": { "$ref": "#/$defs/pack" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "presentation": { "$ref": "#/$defs/presentation" },
+    "root": { "$ref": "#/$defs/node" },
+    "state": { "$ref": "#/$defs/jsonObject" },
+    "actions": {
+      "type": "array",
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/action" }
+    },
+    "fallback": { "$ref": "#/$defs/fallback" },
+    "metadata": { "$ref": "#/$defs/jsonObject" }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]{0,127}$"
+    },
+    "pack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 32 }
+      }
+    },
+    "jsonValue": {
+      "type": ["null", "boolean", "number", "string", "array", "object"]
+    },
+    "jsonObject": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/jsonValue" }
+    },
+    "presentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["placement", "fallback_text"],
+      "properties": {
+        "placement": {
+          "enum": ["inline", "workspace", "side_panel", "modal"]
+        },
+        "fallback_text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "fallback_markdown": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "closeable": { "type": "boolean" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9._:-]{0,63}$"
+        },
+        "id": { "$ref": "#/$defs/id" },
+        "props": { "$ref": "#/$defs/jsonObject" },
+        "bind": { "$ref": "#/$defs/jsonObject" },
+        "action_id": { "$ref": "#/$defs/id" },
+        "children": {
+          "type": "array",
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/node" }
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "kind", "event"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "kind": {
+          "enum": ["local", "agent", "tool", "navigation"]
+        },
+        "event": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9._:-]{0,127}$"
+        },
+        "payload": { "$ref": "#/$defs/jsonObject" },
+        "requires_confirmation": { "type": "boolean" },
+        "tool": { "$ref": "#/$defs/id" }
+      }
+    },
+    "fallback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 50000 },
+        "markdown": { "type": "string", "maxLength": 50000 },
+        "action_ids": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/id" }
+        }
+      }
+    }
+  }
+}

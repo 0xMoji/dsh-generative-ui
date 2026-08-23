@@ -31,6 +31,7 @@ import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { applyEntryPatches, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { loadOverlayPatches } from './index.ts'
+import { createDshProfileId, parseDshProfileId, type DshProfileId } from './profile-context.ts'
 
 /** Directory under the Harness home holding every profile. */
 export const PROFILES_DIR = 'profiles'
@@ -46,6 +47,8 @@ export interface DshBundleManifest {
 
 /** The profile half of the `dsh` manifest section: what a profile directory composes. */
 export interface DshProfileManifest {
+  /** Immutable opaque identity of this Profile. */
+  id?: string
   /** Ordered bundle layer list (package names). */
   bundles?: string[]
 }
@@ -85,6 +88,8 @@ export interface ProfileLayer {
 export interface Profile {
   /** The profile name (its directory basename). */
   name: string
+  /** Immutable opaque identity from `dsh.profile.id`. */
+  id: DshProfileId
   /** Absolute profile directory. */
   dir: string
   /** Bundle layers in `dsh.profile.bundles` order. */
@@ -119,6 +124,32 @@ export const PROFILE_TEMPLATES: Record<string, readonly string[]> = {
 /** Installation-owned bundle tuples normalized to the shipped template. */
 const INSTALLATION_OWNED_PROFILE_TUPLES: Record<string, readonly string[]> = {
   headless: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-headless'],
+}
+
+/** Process-local leases prevent two mounted app roots from sharing one Profile identity. */
+const activeProfileIdentities = new Map<DshProfileId, string>()
+
+/**
+ * Claim one immutable Profile identity for a mounted app root. The lease is
+ * intentionally process-local: the persisted id prevents copied Profiles
+ * from silently sharing artifacts, while the Host lease catches two such
+ * copies being mounted in one process before either Plugin tree activates.
+ * @param id - validated persisted Profile identity.
+ * @param dir - absolute Profile directory owning the identity.
+ * @returns an idempotent release function for the app root teardown.
+ */
+export function claimDshProfileIdentity(id: DshProfileId, dir: string): () => void {
+  const existing = activeProfileIdentities.get(id)
+  if (existing !== undefined) {
+    throw new Error(`dsh profile id "${id}" is already active for ${existing}; copied Profiles must be re-identified`)
+  }
+  activeProfileIdentities.set(id, dir)
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    if (activeProfileIdentities.get(id) === dir) activeProfileIdentities.delete(id)
+  }
 }
 
 /** The bundle list a `dsh plugin` init uses for a name with no shipped template. */
@@ -157,7 +188,7 @@ export function initProfile(dir: string, bundles: readonly string[]): void {
       name: `dsh-profile-${basename(dir)}`,
       private: true,
       dependencies: {},
-      dsh: { profile: { bundles: [...bundles] } },
+      dsh: { profile: { id: createDshProfileId(), bundles: [...bundles] } },
     }
     writeFileSync(manifestPath, JSON.stringify(manifest, undefined, 2) + '\n')
   }
@@ -282,7 +313,29 @@ export function readProfileManifest(binName: string, dir: string): ProfileManife
  * @param manifest - the manifest value to persist.
  */
 export function writeProfileManifest(dir: string, manifest: ProfileManifest): void {
+  const currentPath = join(dir, 'package.json')
+  if (existsSync(currentPath)) {
+    const current = JSON.parse(readFileSync(currentPath, 'utf8')) as ProfileManifest
+    const currentId = current.dsh?.profile?.id
+    const nextId = manifest.dsh?.profile?.id
+    if (currentId !== undefined && nextId !== currentId) {
+      throw new Error('dsh profile id is immutable; use Profile tooling to create a new identity for a copied Profile')
+    }
+  }
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest, undefined, 2) + '\n')
+}
+
+/** Read and validate the immutable identity required by a loaded Profile. */
+function requireProfileId(binName: string, dir: string, manifest: ProfileManifest): DshProfileId {
+  const value = manifest.dsh?.profile?.id
+  if (value === undefined) {
+    throw new Error(`${binName}: profile ${dir} has no dsh.profile.id; use Profile tooling to re-identify the copied Profile`)
+  }
+  try {
+    return parseDshProfileId(value)
+  } catch (error) {
+    throw new Error(`${binName}: profile ${dir} has an invalid dsh.profile.id: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 /** Return whether two bundle lists have the same values in the same order. */
@@ -382,7 +435,9 @@ export function loadProfile(
     }
     initProfile(dir, template)
   }
-  const manifest = normalizeShippedProfile(name, dir, readProfileManifest(binName, dir))
+  const originalManifest = readProfileManifest(binName, dir)
+  const id = requireProfileId(binName, dir, originalManifest)
+  const manifest = normalizeShippedProfile(name, dir, originalManifest)
   // A hand-written profile manifest may omit the dsh section entirely.
   const bundles = manifest.dsh?.profile?.bundles ?? []
   const layers = bundles.map((packageName): ProfileLayer => {
@@ -399,7 +454,7 @@ export function loadProfile(
   const patches = options.userLayer !== false && existsSync(patchPath)
     ? loadOverlayPatches(binName, patchPath)
     : []
-  return { name, dir, layers, patchPath, patches }
+  return { name, id, dir, layers, patchPath, patches }
 }
 
 /**

@@ -445,6 +445,12 @@ describe('events frame schemas', () => {
       { type: 'approval/resolved', sessionId: 's', approvalId: 'a', outcome: 'allowed-once' },
       { type: 'question/requested', sessionId: 's', questions: [{ id: 'q', question: 'Q?', options: [{ label: 'L' }], multiSelect: true }] },
       { type: 'question/resolved', sessionId: 's', questionRpcId: 'r', outcome: 'answered' },
+      {
+        type: 'generative-ui/surface', sessionId: 's', surface_id: 'review-1', surface_revision: 1,
+        surface: { protocol_version: '0.1', surface_id: 'review-1', component_pack: { id: 'office', version: '0.1.0' }, root: {} },
+        app_scope_id: 'app_local', app_ui_release: { release_id: 'genui-reference-1', digest: 'sha256:genui-reference-1' },
+      },
+      { type: 'generative-ui/surface-closed', sessionId: 's', surface_id: 'review-1', surface_revision: 1, reason: 'completed' },
       { type: 'session/queue', sessionId: 's', items: [
         {
           id: 'm1',

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentic-harness.dev/generative-ui/0.1/receipt.schema.json",
+  "title": "Generative UI Interaction Receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol_version", "surface_id", "event_id", "status", "revision"],
+  "properties": {
+    "protocol_version": { "const": "0.1" },
+    "surface_id": { "$ref": "#/$defs/id" },
+    "event_id": { "$ref": "#/$defs/id" },
+    "status": {
+      "enum": ["accepted", "duplicate", "stale", "invalid", "forbidden", "closed"]
+    },
+    "revision": { "type": "integer", "minimum": 0 },
+    "errors": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "$ref": "#/$defs/id" },
+          "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "path": { "type": "string", "maxLength": 500 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]{0,127}$"
+    }
+  }
+}

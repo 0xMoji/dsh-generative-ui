@@ -1,0 +1,15 @@
+# Optional Generative UI install unit: semantic protocol, model tool,
+# Host Design Registry, browser renderer, and Management Studio.
+
+- insert:
+    - id: generative-ui
+      name: '@deepseek-ai/dsh-generative-ui'
+
+    - id: generative-ui-design
+      name: '@deepseek-ai/dsh-generative-ui/design'
+
+    - id: tool-generative-ui
+      name: '@deepseek-ai/dsh-tool-generative-ui'
+
+    - id: ui-generative-ui
+      name: '@deepseek-ai/dsh-client-ui-generative-ui'

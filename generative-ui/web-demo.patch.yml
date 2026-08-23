@@ -1,0 +1,22 @@
+# Temporary opt-in overlay for the local GenUI demonstration.
+# Keep this separate from the default Web composition: developers choose the
+# capability by adding these three rows to their own Harness preset/profile.
+
+- insert:
+    - id: generative-ui
+      name: '@deepseek-ai/dsh-generative-ui'
+
+    - id: generative-ui-design
+      name: '@deepseek-ai/dsh-generative-ui/design'
+
+    - id: tool-generative-ui
+      name: '@deepseek-ai/dsh-tool-generative-ui'
+
+    - id: ui-generative-ui
+      name: '@deepseek-ai/dsh-client-ui-generative-ui'
+
+# Use the already configured local credential store without copying its secret
+# into this isolated demo Harness Home.
+- id: credentials
+  config:
+    path: 'C:/Users/Administrator/.dsh/.credentials.yaml'

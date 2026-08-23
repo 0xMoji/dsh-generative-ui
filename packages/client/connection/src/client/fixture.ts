@@ -2926,6 +2926,38 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         details: { ns: request.payload.ns },
       }),
     },
+    generativeUi: {
+      interact: request => err(request, {
+        code: 'settings-rejected',
+        message: 'fixture: committed Generative UI interactions require a Host session',
+        details: { ns: 'generative-ui' },
+      }),
+      catalog: request => err(request, {
+        code: 'settings-rejected',
+        message: 'fixture: Generative UI Management Studio requires a Host Design Registry',
+        details: { ns: 'generative-ui' },
+      }),
+      saveDraft: request => err(request, {
+        code: 'settings-rejected',
+        message: 'fixture: Generative UI Management Studio is unavailable in fixture mode',
+        details: { ns: 'generative-ui' },
+      }),
+      validate: request => err(request, {
+        code: 'settings-rejected',
+        message: 'fixture: Generative UI Management Studio is unavailable in fixture mode',
+        details: { ns: 'generative-ui' },
+      }),
+      publish: request => err(request, {
+        code: 'settings-rejected',
+        message: 'fixture: Generative UI Management Studio is unavailable in fixture mode',
+        details: { ns: 'generative-ui' },
+      }),
+      rollback: request => err(request, {
+        code: 'settings-rejected',
+        message: 'fixture: Generative UI Management Studio is unavailable in fixture mode',
+        details: { ns: 'generative-ui' },
+      }),
+    },
     credentials: {
       describe: request => ok(request, {
         credentials: Object.fromEntries(request.payload.refs.map(ref => [ref, {
@@ -3123,6 +3155,12 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'settings.update': return this.api.settings.update(request)
       case 'settings.replace': return this.api.settings.replace(request)
       case 'settings.mutate': return this.api.settings.mutate(request)
+      case 'generativeUi.interact': return this.api.generativeUi.interact(request)
+      case 'generativeUi.catalog': return this.api.generativeUi.catalog(request)
+      case 'generativeUi.saveDraft': return this.api.generativeUi.saveDraft(request)
+      case 'generativeUi.validate': return this.api.generativeUi.validate(request)
+      case 'generativeUi.publish': return this.api.generativeUi.publish(request)
+      case 'generativeUi.rollback': return this.api.generativeUi.rollback(request)
       case 'credentials.describe': return this.api.credentials.describe(request)
       case 'credentials.set': return this.api.credentials.set(request)
       case 'credentials.unset': return this.api.credentials.unset(request)

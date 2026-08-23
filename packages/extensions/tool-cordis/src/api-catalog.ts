@@ -310,6 +310,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Root interface of the unified API. New client-request domain = one new file pair + one field here + one map row.',
     methods: [
       {
+        signature: 'generativeUi: GenerativeUiAdminApi',
+        description: 'Host-side Design Registry and Management Studio API.',
+        parameters: [],
+      },
+      {
         signature: 'downloads: DownloadsApi',
         description: 'Host-only download surfaces (GET, no wire envelope); absent from IApiClient.',
         parameters: [],
@@ -644,6 +649,74 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Atomically edit literal text. When supplied, the version guard is checked before matching so stale content reports `FS_STALE_VERSION`; omission edits the current content without a freshness precondition.',
         parameters: [{ name: 'target', description: 'the resolved target to edit.' }, { name: 'edit', description: 'the literal search/replace request.' }, { name: 'expected', description: 'the version guard; omit for an unconditional edit.' }, { name: 'signal', description: 'aborts before atomic publication takes effect.' }, { name: 'sandboxPolicy', description: 'the per-call mode and workspace root this edit runs under; a sandboxing backend fences the edit by it, the bare backend ignores it. Omit to leave the backend its own default.' }],
         returns: 'the outcome, including the version the edit produced.',
+      },
+    ],
+  },
+  {
+    key: 'generativeUi',
+    summary: '`ctx.generativeUi`: provider-owned declarative UI presentation seam.',
+    description: '`ctx.generativeUi`: provider-owned declarative UI presentation seam.',
+    methods: [
+      {
+        signature: 'registerProvider(provider: GenerativeUiProvider): () => void',
+        description: 'Register the one UI provider and return its disposal function.',
+        parameters: [{ name: 'provider', description: 'the renderer/provider that owns the interactive UI lifecycle.' }],
+        returns: 'an idempotent disposer that clears this provider registration.',
+      },
+      {
+        signature: 'async present(request: GenerativeUiPresentRequest): Promise<UiInteraction>',
+        description: 'Validate and present one surface, waiting for a typed user interaction.',
+        parameters: [{ name: 'request', description: 'the declarative Surface, optional Agent, and cancellation signal.' }],
+        returns: 'the validated semantic interaction returned by the provider.',
+      },
+      {
+        signature: 'async update(surfaceId: string, patches: UiPatch[]): Promise<UiReceipt>',
+        description: 'Forward a future patch batch to the active provider when supported.',
+        parameters: [{ name: 'surfaceId', description: 'stable Surface identity to patch.' }, { name: 'patches', description: 'one or more bounded declarative patches.' }],
+        returns: 'the provider receipt for the accepted patch batch.',
+      },
+      {
+        signature: 'async close(surfaceId: string): Promise<UiReceipt>',
+        description: 'Close a future persistent surface when its provider supports it.',
+        parameters: [{ name: 'surfaceId', description: 'stable Surface identity to close.' }],
+        returns: 'the provider receipt for the close operation.',
+      },
+    ],
+  },
+  {
+    key: 'generativeUiDesign',
+    summary: 'Host-owned Design Registry and in-process Profile Store.',
+    description: 'Host-owned Design Registry and in-process Profile Store.',
+    methods: [
+      {
+        signature: 'catalog(): UiDesignCatalog',
+        description: 'Return the active registry and profile state for the Management Studio.',
+        parameters: [],
+        returns: 'detached component packs, Design Packs, draft, active profile, and history.',
+      },
+      {
+        signature: 'saveDraft( values: Record<string, JsonValue>, componentVariants: Record<string, string>, expectedRevision?: number, ): UiDesignDraft',
+        description: 'Save a bounded draft after checking the caller\'s optimistic revision.',
+        parameters: [{ name: 'values', description: 'Design Profile values keyed by exposed field id.' }, { name: 'componentVariants', description: 'selected variants keyed by component type.' }, { name: 'expectedRevision', description: 'optional optimistic-concurrency revision.' }],
+        returns: 'the detached saved draft.',
+      },
+      {
+        signature: 'validateDraft( values: Record<string, JsonValue>, componentVariants: Record<string, string>, ): UiDesignValidationResult',
+        description: 'Validate a draft without changing the current published profile or draft.',
+        parameters: [{ name: 'values', description: 'Design Profile values keyed by exposed field id.' }, { name: 'componentVariants', description: 'selected variants keyed by component type.' }],
+        returns: 'validation status and field/component issues.',
+      },
+      {
+        signature: 'publish(expectedRevision?: number): UiDesignProfile',
+        description: 'Publish the current valid draft as a new immutable profile version.',
+        parameters: [{ name: 'expectedRevision', description: 'optional optimistic-concurrency revision.' }],
+        returns: 'the detached newly published profile.',
+      },
+      {
+        signature: 'rollback(version: string, expectedRevision?: number): UiDesignProfile',
+        description: 'Move the active profile to a compatible historical version without mutating history.',
+        parameters: [{ name: 'version', description: 'historical profile version to activate.' }, { name: 'expectedRevision', description: 'optional optimistic-concurrency revision.' }],
+        returns: 'the detached rolled-back active profile.',
       },
     ],
   },
@@ -1012,6 +1085,45 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'sessionEventRegistry',
+    summary: 'Registry for Plugin-owned Session event types.',
+    description: 'Registry for Plugin-owned Session event types.\n\nExternal events are always marked `ignorable: true`, so a Harness without the owning Plugin can still load the standard transcript. The registry validates the namespace, descriptor metadata, and payload before the event reaches the Session log.',
+    methods: [
+      {
+        signature: 'register(descriptor: SessionEventDescriptor): () => void',
+        description: 'Register one external event descriptor.',
+        parameters: [{ name: 'descriptor', description: 'the namespaced event metadata and validator.' }],
+        returns: 'a disposer that removes exactly this registration.',
+        throws: ['when the event type or descriptor metadata is invalid or already registered.'],
+      },
+      {
+        signature: 'get(type: string): RegisteredSessionEventDescriptor | undefined',
+        description: 'Return a registered descriptor.',
+        parameters: [{ name: 'type', description: 'the external event type.' }],
+        returns: 'the descriptor or `undefined` when the Plugin is not installed.',
+      },
+      {
+        signature: 'list(): RegisteredSessionEventDescriptor[]',
+        description: 'List registered descriptors in registration order.',
+        parameters: [],
+        returns: 'immutable descriptor snapshots.',
+      },
+      {
+        signature: 'append(session: Session, type: string, payload: import(\'./json.ts\').JsonValue): SessionEvent',
+        description: 'Validate and append an external event.',
+        parameters: [{ name: 'session', description: 'the live or detached Session receiving the event.' }, { name: 'type', description: 'the registered external event type.' }, { name: 'payload', description: 'the event payload.' }],
+        returns: 'the ignorable event accepted by the Session log.',
+        throws: ['when the type is not registered or validation fails.'],
+      },
+      {
+        signature: 'appendCorrelated( session: Session, type: string, payload: import(\'./json.ts\').JsonValue, companion: SessionAppendDraft, ): readonly [SessionEvent, SessionEvent]',
+        description: 'Append one validated external fact together with one correlated core event. Both drafts are prevalidated before either enters the log; a failure therefore leaves the session unchanged. The companion is used by DSH bridges such as the Agent Inbox to retain the standard fallback when the owning Plugin is removed.',
+        parameters: [{ name: 'session', description: 'the live or detached Session receiving both events.' }, { name: 'type', description: 'the registered external event type.' }, { name: 'payload', description: 'the external event payload.' }, { name: 'companion', description: 'the durable core fallback/correlation event.' }],
+        returns: 'the external event followed by its companion event.',
+      },
+    ],
+  },
+  {
     key: 'sessionPersistence',
     summary: 'Durable append-only session storage.',
     description: 'Durable append-only session storage. Implementations preserve contiguous, losslessly JSON-serializable events; append resolves only after durability, and load balances a complete interrupted tail without rewriting committed events.',
@@ -1275,6 +1387,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     summary: 'In-memory session store (`ctx.sessions`).',
     description: 'In-memory session store (`ctx.sessions`).\n\nPersistence is intentionally not implemented here — persistence plugins subscribe to `session/event` and flush on `session/flush` / dispose.',
     methods: [
+      {
+        signature: 'readonly eventRegistry: SessionEventRegistry = new SessionEventRegistry()',
+        description: 'Registry shared by Plugin consumers of this Session store.',
+        parameters: [],
+      },
       {
         signature: 'create(id?: SessionId, options?: CreateSessionOptions): Session',
         description: 'Create a session owned by the calling fiber: disposing that fiber stops event notification and removes the session from the store. `options.seed` populates the session with a copy of those events (replay/fork); `options.meta` attaches creation metadata (validated absolute `cwd`, seed and parent lineage, and delegation depth) as the immutable SessionHeader (the store fills `version`/`id`/`createdAt`).\n\nFor an agent whose session must be torn down IN ORDER with its loop (so the loop\'s final events are published before the store attachment ends), do NOT use this — fold the session lifecycle into the agent\'s own effect via prepare + enter + announce (see `dsh-agent-loop`\'s creation transaction).',
@@ -2621,7 +2738,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Agent',
-    declaration: 'export interface Agent {\n    readonly id: SessionId;\n    readonly options: AgentOptions;\n    readonly session: Session;\n    readonly inbox: Inbox;\n    readonly status: AgentStatus;\n    readonly ctx: Context;\n    cancel(cause: AgentCancelCause, options?: CancelOptions): void;\n    whenIdle(): Promise<void>;\n    runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;\n    send(message: UserMessage, target: InboxTarget, wakeup: boolean): void;\n    followup(message: UserMessage): void;\n    steer(message: UserMessage): void;\n    inject(message: UserMessage): void;\n}',
+    declaration: 'export interface Agent {\n    readonly id: SessionId;\n    readonly options: AgentOptions;\n    readonly session: Session;\n    readonly inbox: Inbox;\n    readonly status: AgentStatus;\n    readonly ctx: Context;\n    cancel(cause: AgentCancelCause, options?: CancelOptions): void;\n    whenIdle(): Promise<void>;\n    runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;\n    acceptExternalInput?(event: {\n        type: string;\n        payload: JsonValue;\n    }, message: UserMessage, target: InboxTarget, wakeup: boolean): void;\n    send(message: UserMessage, target: InboxTarget, wakeup: boolean): void;\n    followup(message: UserMessage): void;\n    steer(message: UserMessage): void;\n    inject(message: UserMessage): void;\n}',
   },
   {
     name: 'AgentCancelCause',
@@ -2904,6 +3021,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type CordisInspectRequestId = Branded<\'CordisInspectRequestId\'>;',
   },
   {
+    name: 'CorrelatedInboxAppend',
+    declaration: 'export interface CorrelatedInboxAppend {\n    external: SessionEvent;\n    inbox: SessionEvent<\'agent/inbox/spliced\'>;\n    removed: UserMessage[];\n}',
+  },
+  {
     name: 'CreateAgentOptions',
     declaration: 'export interface CreateAgentOptions {\n    readonly sessionId: SessionId;\n    readonly meta?: {\n        readonly cwd?: string;\n        readonly parentSession?: SessionId;\n        readonly seedLength?: number;\n        readonly origin?: \'subagent\';\n        readonly delegationDepth?: number;\n        readonly agentPreset?: string;\n    };\n    readonly seed?: readonly SessionEvent[];\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
   },
@@ -3100,6 +3221,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GenerateOptions {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: Message[];\n    system?: string;\n    tools?: ToolSchema[];\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: \'compaction\' | \'session-title\';\n}',
   },
   {
+    name: 'GenerativeUiAdminApi',
+    declaration: 'export interface GenerativeUiAdminApi {\n    catalog(request: RpcRequest<{}>): Promise<RpcResponse<UiDesignCatalog>>;\n    saveDraft(request: RpcRequest<{\n        values: Record<string, JsonValue>;\n        component_variants: Record<string, string>;\n        expectedRevision?: number;\n    }>): Promise<RpcResponse<UiDesignDraft>>;\n    validate(request: RpcRequest<{\n        values: Record<string, JsonValue>;\n        component_variants: Record<string, string>;\n    }>): Promise<RpcResponse<UiDesignValidationResult>>;\n    publish(request: RpcRequest<{\n        expectedRevision?: number;\n    }>): Promise<RpcResponse<UiDesignProfile>>;\n    rollback(request: RpcRequest<{\n        version: string;\n        expectedRevision?: number;\n    }>): Promise<RpcResponse<UiDesignProfile>>;\n}',
+  },
+  {
+    name: 'GenerativeUiPresentRequest',
+    declaration: 'export interface GenerativeUiPresentRequest {\n    surface: UiSurfaceSpec;\n    agent?: Agent;\n    signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'GenerativeUiProvider',
+    declaration: 'export interface GenerativeUiProvider {\n    present(request: GenerativeUiPresentRequest): Promise<UiInteraction>;\n    update?(surfaceId: string, patches: UiPatch[]): Promise<UiReceipt>;\n    close?(surfaceId: string): Promise<UiReceipt>;\n}',
+  },
+  {
     name: 'GenericCallView',
     declaration: 'export interface GenericCallView {\n    card: \'generic\';\n    title: string;\n    kind?: ToolCallKind;\n    rawInput?: unknown;\n    content?: ContentBlock[];\n    locations?: FileLocation[];\n}',
   },
@@ -3153,7 +3286,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Inbox',
-    declaration: 'export class Inbox {\n    constructor(private readonly session: Session, private readonly notifications: InboxNotifications);\n    get nextTurn(): readonly UserMessage[];\n    get nextStep(): readonly UserMessage[];\n    get hasPending(): boolean;\n    clear(): void;\n    claim(target: InboxTarget, turn: number): UserMessage[];\n    append(target: InboxTarget, message: UserMessage): void;\n    prepend(target: InboxTarget, message: UserMessage): void;\n    replace(messageId: MessageId, newMessage: UserMessage): boolean;\n    remove(messageId: MessageId): boolean;\n    splice(target: InboxTarget, start: number, deleteCount: number, inserted: UserMessage[]): UserMessage[];\n}',
+    declaration: 'export class Inbox {\n    constructor(private readonly session: Session, private readonly notifications: InboxNotifications);\n    get nextTurn(): readonly UserMessage[];\n    get nextStep(): readonly UserMessage[];\n    get hasPending(): boolean;\n    clear(): void;\n    claim(target: InboxTarget, turn: number): UserMessage[];\n    append(target: InboxTarget, message: UserMessage): void;\n    prepend(target: InboxTarget, message: UserMessage): void;\n    replace(messageId: MessageId, newMessage: UserMessage): boolean;\n    remove(messageId: MessageId): boolean;\n    splice(target: InboxTarget, start: number, deleteCount: number, inserted: UserMessage[]): UserMessage[];\n    spliceWithExternalEvent(registry: SessionEventRegistry, external: {\n        type: string;\n        payload: JsonValue;\n    }, target: InboxTarget, start: number, deleteCount: number, inserted: UserMessage[]): CorrelatedInboxAppend;\n}',
   },
   {
     name: 'InboxNotifications',
@@ -3584,6 +3717,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface RedactedSecret {\n    path: string[];\n    set: boolean;\n}',
   },
   {
+    name: 'RegisteredSessionEventDescriptor',
+    declaration: 'export interface RegisteredSessionEventDescriptor extends SessionEventDescriptor {\n    readonly payloadSchema: import(\'./json.ts\').JsonValue;\n}',
+  },
+  {
     name: 'ReplayEnvelope',
     declaration: 'export interface ReplayEnvelope {\n    response: unknown;\n    blocks?: readonly unknown[];\n}',
   },
@@ -3654,6 +3791,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'RpcReceipt',
     declaration: 'export type RpcReceipt = {\n    accepted: true;\n} | {\n    accepted: false;\n    reason: \'not-pending\' | \'bad-response\';\n};',
+  },
+  {
+    name: 'RpcRequest',
+    declaration: 'export interface RpcRequest<P> {\n    rpcId: RpcId;\n    payload: P;\n}',
+  },
+  {
+    name: 'RpcResponse',
+    declaration: 'export interface RpcResponse<T> {\n    rpcId: RpcId;\n    result: RpcResult<T>;\n}',
   },
   {
     name: 'RpcResult',
@@ -3732,12 +3877,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ServerResponse {\n    type: \'server-response\';\n    rpcId: RpcId;\n    result: RpcResult<unknown>;\n}',
   },
   {
+    name: 'SessionAppendDraft',
+    declaration: 'export interface SessionAppendDraft {\n    readonly type: string;\n    readonly data: import(\'./json.ts\').JsonValue;\n    readonly surface?: SurfaceIntent;\n    readonly ignorable?: true;\n}',
+  },
+  {
     name: 'SessionAvailability',
     declaration: 'export type SessionAvailability = \'live\' | \'persisted\';',
   },
   {
     name: 'SessionEvent',
     declaration: 'export type SessionEvent<T extends SessionEventType = SessionEventType> = {\n    [K in SessionEventType]: {\n        type: K;\n        seq: number;\n        time: number;\n        data: SessionEventMap[K];\n        ignorable?: true;\n    } & (K extends SurfaceEventType ? {\n        sourceEventSeqs?: number[];\n        surfaceOp?: SurfaceOp;\n    } : object);\n}[T];',
+  },
+  {
+    name: 'SessionEventDescriptor',
+    declaration: 'export interface SessionEventDescriptor {\n    readonly type: string;\n    readonly payloadSchema: JsonValue;\n    readonly dataVersion: number;\n    readonly migrationOwner: string;\n    validate(payload: JsonValue): void;\n}',
   },
   {
     name: 'SessionEventMap',
@@ -3754,6 +3907,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionEventRecord',
     declaration: 'export interface SessionEventRecord {\n    sessionId: SessionId;\n    seq: number;\n    type: SessionEventType;\n    time: number;\n    surface: SessionEventSurface;\n}',
+  },
+  {
+    name: 'SessionEventRegistry',
+    declaration: 'export class SessionEventRegistry {\n    register(descriptor: SessionEventDescriptor): () => void;\n    get(type: string): RegisteredSessionEventDescriptor | undefined;\n    list(): RegisteredSessionEventDescriptor[];\n    append(session: Session, type: string, payload: import(\'./json.ts\').JsonValue): SessionEvent;\n    appendCorrelated(session: Session, type: string, payload: import(\'./json.ts\').JsonValue, companion: SessionAppendDraft): readonly [\n        SessionEvent,\n        SessionEvent\n    ];\n}',
   },
   {
     name: 'SessionEventResultFilter',
@@ -4236,6 +4393,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SurfaceEventType = \'user/message\' | \'assistant/message\' | \'tool/result\';',
   },
   {
+    name: 'SurfaceIntent',
+    declaration: 'export interface SurfaceIntent {\n    surfaceOp: SurfaceOp;\n    sourceEventSeqs?: number[];\n}',
+  },
+  {
     name: 'SurfaceOp',
     declaration: 'export type SurfaceOp = \'append\' | {\n    op: \'replace\';\n    start: number;\n    end: number;\n};',
   },
@@ -4530,6 +4691,86 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'TypertTypeModel',
     declaration: 'export interface TypertTypeModel {\n    readonly name: string;\n    readonly declaration: string;\n}',
+  },
+  {
+    name: 'UiAction',
+    declaration: 'export interface UiAction {\n    id: string;\n    label: string;\n    kind: UiActionKind;\n    event: string;\n    payload?: JsonValue;\n    requires_confirmation?: boolean;\n    tool?: string;\n}',
+  },
+  {
+    name: 'UiActionKind',
+    declaration: 'export type UiActionKind = \'local\' | \'agent\' | \'tool\' | \'navigation\';',
+  },
+  {
+    name: 'UiComponentDefinition',
+    declaration: 'export interface UiComponentDefinition {\n    type: string;\n    description: string;\n    props: string[];\n    events: string[];\n    states: string[];\n    variants: string[];\n    fallback: string;\n}',
+  },
+  {
+    name: 'UiComponentPack',
+    declaration: 'export interface UiComponentPack {\n    id: string;\n    version: string;\n}',
+  },
+  {
+    name: 'UiComponentPackManifest',
+    declaration: 'export interface UiComponentPackManifest extends UiComponentPack {\n    components: UiComponentDefinition[];\n}',
+  },
+  {
+    name: 'UiDesignCatalog',
+    declaration: 'export interface UiDesignCatalog {\n    component_packs: UiComponentPackManifest[];\n    design_packs: UiDesignPackManifest[];\n    profile: UiDesignProfile;\n    draft: UiDesignDraft;\n    history: UiDesignProfile[];\n    writable: boolean;\n}',
+  },
+  {
+    name: 'UiDesignDraft',
+    declaration: 'export interface UiDesignDraft {\n    values: Record<string, JsonValue>;\n    component_variants: Record<string, string>;\n    revision: number;\n}',
+  },
+  {
+    name: 'UiDesignField',
+    declaration: 'export interface UiDesignField {\n    id: string;\n    label: string;\n    description: string;\n    kind: UiDesignFieldKind;\n    default_value: JsonValue;\n    options?: string[];\n    min?: number;\n    max?: number;\n}',
+  },
+  {
+    name: 'UiDesignFieldKind',
+    declaration: 'export type UiDesignFieldKind = \'color\' | \'enum\' | \'number\' | \'boolean\' | \'string\';',
+  },
+  {
+    name: 'UiDesignPackManifest',
+    declaration: 'export interface UiDesignPackManifest {\n    id: string;\n    version: string;\n    component_packs: Record<string, string>;\n    fields: UiDesignField[];\n    variants: Record<string, string[]>;\n}',
+  },
+  {
+    name: 'UiDesignProfile',
+    declaration: 'export interface UiDesignProfile {\n    profile_id: string;\n    version: string;\n    app_id: string;\n    design_pack: UiComponentPack;\n    values: Record<string, JsonValue>;\n    component_variants: Record<string, string>;\n    based_on?: string;\n    validation_digest?: string;\n}',
+  },
+  {
+    name: 'UiDesignValidationIssue',
+    declaration: 'export interface UiDesignValidationIssue {\n    path: string;\n    message: string;\n}',
+  },
+  {
+    name: 'UiDesignValidationResult',
+    declaration: 'export interface UiDesignValidationResult {\n    valid: boolean;\n    issues: UiDesignValidationIssue[];\n}',
+  },
+  {
+    name: 'UiInteraction',
+    declaration: 'export interface UiInteraction {\n    protocol_version: typeof GENERATIVE_UI_PROTOCOL_VERSION;\n    event_id: string;\n    idempotency_key: string;\n    surface_id: string;\n    surface_revision: number;\n    component_id: string;\n    action_id: string;\n    action_kind: UiInteractionKind;\n    payload?: JsonValue;\n    state?: Record<string, JsonValue>;\n    source: \'user\';\n    client_timestamp?: string;\n}',
+  },
+  {
+    name: 'UiInteractionKind',
+    declaration: 'export type UiInteractionKind = \'submit\' | \'change\' | \'select\' | \'approve\' | \'cancel\' | \'navigate\' | \'tool\';',
+  },
+  {
+    name: 'UiNode',
+    declaration: 'export interface UiNode {\n    type: string;\n    id: string;\n    props?: Record<string, JsonValue>;\n    bind?: Record<string, string>;\n    action_id?: string;\n    children?: UiNode[];\n}',
+  },
+  {
+    name: 'UiPatch',
+    declaration: 'export interface UiPatch {\n    op: \'set_state\' | \'replace_props\' | \'insert_child\' | \'remove_node\' | \'replace_node\' | \'set_status\' | \'close_surface\';\n    path?: string;\n    value?: JsonValue;\n    node?: UiNode;\n    status?: \'active\' | \'success\' | \'error\' | \'closed\';\n}',
+  },
+  {
+    name: 'UiReceipt',
+    declaration: 'export interface UiReceipt {\n    status: \'accepted\' | \'duplicate\' | \'stale\' | \'invalid\' | \'forbidden\' | \'closed\';\n    surface_id: string;\n    surface_revision: number;\n    errors?: string[];\n}',
+  },
+  {
+    name: 'UiSurfacePlacement',
+    declaration: 'export type UiSurfacePlacement = \'inline\' | \'side_panel\' | \'modal\';',
+  },
+  {
+    name: 'UiSurfaceSpec',
+    declaration: 'export interface UiSurfaceSpec {\n    protocol_version: typeof GENERATIVE_UI_PROTOCOL_VERSION;\n    surface_id: string;\n    component_pack: UiComponentPack;\n    title?: string;\n    presentation?: {\n        placement: UiSurfacePlacement;\n        fallback_text: string;\n        fallback_markdown?: string;\n        closeable?: boolean;\n    };\n    root: UiNode;\n    state?: Record<string, JsonValue>;\n    actions?: UiAction[];\n    fallback?: {\n        text: string;\n        markdown?: string;\n        action_ids?: string[];\n    };\n    metadata?: Record<string, JsonValue>;\n}',
   },
   {
     name: 'UserMessage',

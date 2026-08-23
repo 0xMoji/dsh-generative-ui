@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentic-harness.dev/generative-ui/0.1/patch.schema.json",
+  "title": "Generative UI Surface Patch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol_version", "patch_id", "surface_id", "base_revision", "operations"],
+  "properties": {
+    "protocol_version": { "const": "0.1" },
+    "patch_id": { "$ref": "#/$defs/id" },
+    "surface_id": { "$ref": "#/$defs/id" },
+    "base_revision": { "type": "integer", "minimum": 0 },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/operation" }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]{0,127}$"
+    },
+    "jsonValue": {
+      "type": ["null", "boolean", "number", "string", "array", "object"]
+    },
+    "jsonObject": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/jsonValue" }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "id": { "$ref": "#/$defs/id" },
+        "props": { "$ref": "#/$defs/jsonObject" },
+        "bind": { "$ref": "#/$defs/jsonObject" },
+        "action_id": { "$ref": "#/$defs/id" },
+        "children": {
+          "type": "array",
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/node" }
+        }
+      }
+    },
+    "operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "path", "value"],
+          "properties": {
+            "op": { "const": "set_state" },
+            "path": { "type": "string", "pattern": "^(/[A-Za-z0-9._~-]+)*$" },
+            "value": { "$ref": "#/$defs/jsonValue" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "target_id", "props"],
+          "properties": {
+            "op": { "const": "replace_props" },
+            "target_id": { "$ref": "#/$defs/id" },
+            "props": { "$ref": "#/$defs/jsonObject" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "parent_id", "index", "node"],
+          "properties": {
+            "op": { "const": "insert_child" },
+            "parent_id": { "$ref": "#/$defs/id" },
+            "index": { "type": "integer", "minimum": 0 },
+            "node": { "$ref": "#/$defs/node" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "target_id"],
+          "properties": {
+            "op": { "const": "remove_node" },
+            "target_id": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "target_id", "node"],
+          "properties": {
+            "op": { "const": "replace_node" },
+            "target_id": { "$ref": "#/$defs/id" },
+            "node": { "$ref": "#/$defs/node" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "status"],
+          "properties": {
+            "op": { "const": "set_status" },
+            "status": { "enum": ["active", "submitted", "cancelled", "closed"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "reason"],
+          "properties": {
+            "op": { "const": "close_surface" },
+            "reason": { "enum": ["completed", "cancelled", "replaced", "expired"] }
+          }
+        }
+      ]
+    }
+  }
+}

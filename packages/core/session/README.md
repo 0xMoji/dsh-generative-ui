@@ -10,6 +10,8 @@ The optional `@deepseek-ai/dsh-session/invariant` companion registers this packa
 
 Creates and holds event-sourced `Session` instances. Persistence is intentionally not implemented here — plugins subscribe to `session/event`, flush on `session/flush`, and may mirror the paired `session/created`/`session/disposed` lifecycle.
 
+The store also provides `ctx.sessionEventRegistry`. Plugin Bundles register namespaced external events with a JSON payload schema, data version, migration owner, and validator, then append through `ctx.sessionEventRegistry.append(session, type, payload)`. These events are always recorded with `ignorable: true`, so removing the owning Plugin cannot make the standard transcript unreadable; a reader with the Plugin can still project the event.
+
 ### Public API
 
 - `ctx.sessions.create(id?, { seed?, meta? }?)` validates and detaches durable seed/header data, fills the version and id, defaults `createdAt` to now, publishes the session, and binds it to the calling fiber. Persisted reconstruction supplies its original `createdAt`, `seedLength`, and `delegationDepth`.
@@ -17,6 +19,7 @@ Creates and holds event-sourced `Session` instances. Persistence is intentionall
 - `ctx.sessions.fork(source, boundary?, childSessionId?): Session` — Resolve a live session object or id, select a seed through the inclusive `boundary` event seq (default: current last event), require that prefix to end outside an open turn, and create a live child session with lineage metadata.
 - `ctx.sessions.get(id: SessionId): Session | undefined`
 - `ctx.sessions.list(): Session[]`
+- `ctx.sessionEventRegistry.register(descriptor)` / `get(type)` / `list()` / `append(session, type, payload)` — register and append Plugin-owned, namespaced, ignorable events with validated JSON payloads; registration returns an idempotent disposer. `appendCorrelated(...)` prevalidates one external event with one standard DSH companion event and commits both as a single log group.
 
 #### Advanced: ordered-teardown lifecycle primitives
 
@@ -37,6 +40,8 @@ The store pairs announced creation with disposal, publishes post-commit append n
 Plain class (not a Cordis Service). Create live sessions through `ctx.sessions.create()` and detached replay or inspection sessions through `Session.create()`; the detached factory does not publish lifecycle events or bind the session to a fiber.
 
 - `session.append(type, data, opts?)` snapshots and freezes durable data and surface metadata, validates marker shape, cited source-event seqs, complete replacement coverage, and content-only single-result `tool/result` rewrites, commits synchronously, then notifies observers with independent failure containment. Reentrant attached-session appends reject, and runtime checks cover widened unions and loaded logs.
+- `session.appendBatch(drafts)` is the cross-package atomic boundary for a small correlated group. All drafts are snapshotted and validated, including later surface transitions, before the first event is committed; observers run after the complete group is visible.
+- `session.appendExternal(type, data)` is the internal acceptance path used by `SessionEventRegistry`; external callers must register a descriptor and append through the registry so the payload validator and `ignorable: true` marker cannot be bypassed accidentally.
 - `session.deriveMessages()` incrementally projects each new surface entry once and returns a fresh array over the complete identified, frozen messages stored by those entries. Assistant messages preserve the provider and model that produced them plus adapter-private replay state in their model source. A surface rewrite rebuilds the projection; there is no raw-log fallback.
 - `session.deriveEventMessage(event)` is the canonical per-event projection used by reconstruction and request checks.
 - `session.surface` exposes the readonly `SessionSurface` view owned by the session's single incremental surface manager; `replaceGeneration` changes on every committed rewrite.

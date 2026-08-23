@@ -6,6 +6,44 @@ The in-memory, event-sourced model of [dsh-session](../../packages/core/session)
 
 Source: [`packages/core/session/src/types.ts`](../../packages/core/session/src/types.ts)
 
+## `SessionEventDescriptor` — external Plugin event registration
+
+Out-of-tree Plugin Bundles register namespaced log-only events through `ctx.sessionEventRegistry`. The registry validates the descriptor and payload, then appends the event with `ignorable: true`; a Harness without the owning Plugin can load the standard transcript while the raw event remains available for a later reinstall. The descriptor's `migrationOwner` records who owns future payload migration; migration and model-visible Agent Inbox correlation remain responsibilities of the owning extension.
+
+`ctx.sessionEventRegistry.appendCorrelated(session, type, payload, companion)` is the standard correlation seam. It validates the registered external payload and the companion draft, then calls `session.appendBatch(...)`; the external event is followed by the standard fallback event, and neither is committed if either draft fails validation.
+
+```ts
+import type { JsonValue, SurfaceIntent } from '@deepseek-ai/dsh-session'
+
+/** One event admitted by Session.appendBatch. */
+interface SessionAppendDraft {
+  readonly type: string
+  readonly data: JsonValue
+  readonly surface?: SurfaceIntent
+  readonly ignorable?: true
+}
+```
+
+```ts type-equiv
+/**
+ * Runtime declaration for one external, ignorable Session event namespace.
+ * The registry owns the executable validator; `payloadSchema` is the JSON
+ * description exposed to tooling and diagnostics.
+ */
+interface SessionEventDescriptor {
+  /** Namespaced event type, for example `ui/surface-created`. */
+  readonly type: string
+  /** JSON-serializable schema description for the payload. */
+  readonly payloadSchema: JsonValue
+  /** Version of the payload data owned by this descriptor. */
+  readonly dataVersion: number
+  /** Package or service that owns future payload migrations. */
+  readonly migrationOwner: string
+  /** Validate one detached JSON payload or throw a descriptive error. */
+  validate(payload: JsonValue): void
+}
+```
+
 ## `SessionEventMap` — the event vocabulary
 
 The append-only event types. Merge-extensible: a plugin declares extra event types via declaration merging — e.g. the [compaction seam](compaction.md) adds `compaction/start` / `compaction/summary` / `compaction/end`, and `@deepseek-ai/dsh-hook-protocol` adds log-only `hook/invoked` / `hook/result` records for a hook bridge. Like `compaction/*`, these are NOT `SurfaceEventType`s (no `surfaceOp`). The generated [persistence log event catalog](../persistence-catalog.md) enumerates every member — core and merged — with its payload, surface badge, and declaration site.
@@ -475,6 +513,32 @@ declare class Session {
     ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent] : []
   ): SessionEvent<T>;
   /**
+   * Atomically admit a small correlated event group. All payloads, event
+   * envelopes, surface transitions, and sequence numbers are validated before
+   * the first event is pushed. Observers are notified only after the complete
+   * group is in the log. This is the cross-package transaction seam used by a
+   * Plugin event plus a standard DSH fallback event.
+   * @param drafts - ordered events; the list must be non-empty.
+   * @returns the accepted immutable events in draft order.
+   * @internal
+   */
+  appendBatch(drafts: readonly SessionAppendDraft[]): readonly SessionEvent[];
+  /**
+   * Append one validated external event through the Session Event Registry.
+   * External events are log-only and always carry `ignorable: true`, allowing
+   * a Harness without the owning Plugin to load the standard transcript.
+   * @param type - the registered external event type.
+   * @param data - the already validated JSON payload.
+   * @returns the accepted external event.
+   * @internal The only caller is {@link SessionEventRegistry.append}; the
+   * module-private token prevents bypassing descriptor validation.
+   */
+  appendExternal(
+    type: string,
+    data: import('./json.ts').JsonValue,
+    token: typeof EXTERNAL_APPEND_TOKEN,
+  ): SessionEvent;
+  /**
    * The {@link EpochHeader} in force after the log's last header event — the
    * header the NEXT request will be compared against — or undefined before
    * the first `request/header` snapshot. The live, incrementally-maintained
@@ -612,6 +676,63 @@ The backends that consume this contract are on [persistence.md](persistence.md).
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — this section is byte-identical in both language sides of the page. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxsessioneventregistry--sessioneventregistry"></a>
+
+### `ctx.sessionEventRegistry` — `SessionEventRegistry`
+
+Registry for Plugin-owned Session event types.
+
+External events are always marked `ignorable: true`, so a Harness without the owning Plugin can still load the standard transcript. The registry validates the namespace, descriptor metadata, and payload before the event reaches the Session log.
+
+```ts cordis-catalog
+/**
+ * Register one external event descriptor.
+ * @param descriptor - the namespaced event metadata and validator.
+ * @returns a disposer that removes exactly this registration.
+ * @throws when the event type or descriptor metadata is invalid or already registered.
+ */
+register(descriptor: SessionEventDescriptor): () => void
+
+/**
+ * Return a registered descriptor.
+ * @param type - the external event type.
+ * @returns the descriptor or `undefined` when the Plugin is not installed.
+ */
+get(type: string): RegisteredSessionEventDescriptor | undefined
+
+/**
+ * List registered descriptors in registration order.
+ * @returns immutable descriptor snapshots.
+ */
+list(): RegisteredSessionEventDescriptor[]
+
+/**
+ * Validate and append an external event.
+ * @param session - the live or detached Session receiving the event.
+ * @param type - the registered external event type.
+ * @param payload - the event payload.
+ * @returns the ignorable event accepted by the Session log.
+ * @throws when the type is not registered or validation fails.
+ */
+append(session: Session, type: string, payload: import('./json.ts').JsonValue): SessionEvent
+
+/**
+ * Append one validated external fact together with one correlated core
+ * event. Both drafts are prevalidated before either enters the log; a
+ * failure therefore leaves the session unchanged. The companion is used by
+ * DSH bridges such as the Agent Inbox to retain the standard fallback when
+ * the owning Plugin is removed.
+ * @param session - the live or detached Session receiving both events.
+ * @param type - the registered external event type.
+ * @param payload - the external event payload.
+ * @param companion - the durable core fallback/correlation event.
+ * @returns the external event followed by its companion event.
+ */
+appendCorrelated( session: Session, type: string, payload: import('./json.ts').JsonValue, companion: SessionAppendDraft, ): readonly [SessionEvent, SessionEvent]
+```
+
+Source: [`packages/core/session/src/index.ts:67`](../../packages/core/session/src/index.ts)
+
 <a id="ctxsessions--sessionstore"></a>
 
 ### `ctx.sessions` — `SessionStore`
@@ -746,7 +867,7 @@ fork(source: SessionForkSource, boundary?: number, childSessionId?: SessionId): 
 
 Types: [CreateSessionOptions](persistence.md) · [PrepareSessionOptions](persistence.md) · [SessionId](core.md)
 
-Source: [`packages/core/session/src/index.ts:792`](../../packages/core/session/src/index.ts)
+Source: [`packages/core/session/src/index.ts:1007`](../../packages/core/session/src/index.ts)
 
 <a id="session-events"></a>
 
@@ -775,7 +896,7 @@ Creation announcement during session publication. A synchronous throw vetoes and
 
 Types: [Scoped](scope.md)
 
-Source: [`packages/core/session/src/index.ts:54`](../../packages/core/session/src/index.ts)
+Source: [`packages/core/session/src/index.ts:195`](../../packages/core/session/src/index.ts)
 
 <a id="sessiondisposed--emit"></a>
 
@@ -798,7 +919,7 @@ Emitted once when an announced session leaves the store, including publication r
 
 Types: [Scoped](scope.md)
 
-Source: [`packages/core/session/src/index.ts:64`](../../packages/core/session/src/index.ts)
+Source: [`packages/core/session/src/index.ts:205`](../../packages/core/session/src/index.ts)
 
 <a id="sessionevent--emit"></a>
 
@@ -823,7 +944,7 @@ Post-commit, fire-and-forget append feed. The listener snapshot resolves before 
 
 Types: [Scoped](scope.md)
 
-Source: [`packages/core/session/src/index.ts:76`](../../packages/core/session/src/index.ts)
+Source: [`packages/core/session/src/index.ts:217`](../../packages/core/session/src/index.ts)
 
 <a id="sessionflush--parallel"></a>
 
@@ -845,5 +966,5 @@ Awaited parallel durability checkpoint: every listener runs and the caller await
 
 Types: [Scoped](scope.md)
 
-Source: [`packages/core/session/src/index.ts:85`](../../packages/core/session/src/index.ts)
+Source: [`packages/core/session/src/index.ts:226`](../../packages/core/session/src/index.ts)
 <!-- END GENERATED cordis-surface -->

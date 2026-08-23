@@ -10,6 +10,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   composeEntries,
+  createDshProfileId,
+  claimDshProfileIdentity,
   healProfilesModuleFallback,
   initProfile,
   loadProfile,
@@ -72,6 +74,18 @@ describe('initProfile', () => {
   })
 })
 
+describe('Profile identity leases', () => {
+  it('reject duplicate active ids and release them on teardown', () => {
+    const id = createDshProfileId()
+    const release = claimDshProfileIdentity(id, 'C:\\profiles\\first')
+    expect(() => claimDshProfileIdentity(id, 'C:\\profiles\\copied'))
+      .toThrow('already active')
+    release()
+    const copiedRelease = claimDshProfileIdentity(id, 'C:\\profiles\\copied')
+    copiedRelease()
+  })
+})
+
 describe('manifest round-trip', () => {
   it('writes and reads back, and fails loud on a broken manifest', () => {
     const dir = tmp()
@@ -80,6 +94,16 @@ describe('manifest round-trip', () => {
     writeFileSync(join(dir, 'package.json'), '[]')
     expect(() => readProfileManifest('t', dir)).toThrow('must hold a JSON object')
     expect(() => readProfileManifest('t', join(dir, 'nope'))).toThrow('failed to read profile manifest')
+  })
+
+  it('does not allow a persisted profile id to be changed or removed', () => {
+    const dir = tmp()
+    const id = createDshProfileId()
+    writeProfileManifest(dir, { name: 'p', dsh: { profile: { id } } })
+    expect(() => writeProfileManifest(dir, { name: 'p', dsh: { profile: { id: createDshProfileId() } } }))
+      .toThrow('profile id is immutable')
+    expect(() => writeProfileManifest(dir, { name: 'p' }))
+      .toThrow('profile id is immutable')
   })
 })
 
@@ -138,9 +162,20 @@ describe('loadProfile', () => {
     // A hand-made profile without the user layer file or dsh section: empty layers, no throw.
     rmSync(join(dir, PROFILE_PATCH_FILENAME))
     expect(loadProfile('t', 'demo', anchor, home).patches).toEqual([])
-    writeProfileManifest(dir, { name: 'bare' })
+    const id = readProfileManifest('t', dir).dsh?.profile?.id
+    writeProfileManifest(dir, { name: 'bare', dsh: { profile: { id } } })
     const bare = loadProfile('t', 'demo', anchor, home)
     expect(bare.layers).toEqual([])
+    expect(bare.id).toBe(id)
+  })
+
+  it('rejects an existing profile without an immutable id', () => {
+    const anchor = stageInstallation({})
+    const home = tmp()
+    const dir = resolveProfileDir('legacy', home)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'legacy' }))
+    expect(() => loadProfile('t', 'legacy', anchor, home)).toThrow('has no dsh.profile.id')
   })
 
   it('auto-initializes only shipped templates and fails loud otherwise', () => {

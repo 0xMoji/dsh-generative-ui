@@ -18,6 +18,24 @@ import type { JsonValue } from './json.ts'
 // `ctx.sessions` (a Host-only SessionStore) into every consumer's program.
 export type { JsonValue } from './json.ts'
 
+/**
+ * Runtime declaration for one external, ignorable Session event namespace.
+ * The registry owns the executable validator; `payloadSchema` is the JSON
+ * description exposed to tooling and diagnostics.
+ */
+export interface SessionEventDescriptor {
+  /** Namespaced event type, for example `ui/surface-created`. */
+  readonly type: string
+  /** JSON-serializable schema description for the payload. */
+  readonly payloadSchema: JsonValue
+  /** Version of the payload data owned by this descriptor. */
+  readonly dataVersion: number
+  /** Package or service that owns future payload migrations. */
+  readonly migrationOwner: string
+  /** Validate one detached JSON payload or throw a descriptive error. */
+  validate(payload: JsonValue): void
+}
+
 /** Identifies one session in the store (and its persistence artifacts). */
 export type SessionId = Branded<'SessionId'>
 

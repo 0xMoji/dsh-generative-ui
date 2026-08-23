@@ -16,6 +16,18 @@ import {
 import { taskViewSchema } from './jobs.schema.ts'
 import { workspaceIdSchema, workspaceViewSchema } from './workspace.schema.ts'
 
+/** Host-resolved Design Profile carried out-of-band with a pending surface. */
+const uiDesignProfileSchema = z.object({
+  profile_id: z.string().min(1),
+  version: z.string().min(1),
+  app_id: z.string().min(1),
+  design_pack: z.object({ id: z.string().min(1), version: z.string().min(1) }),
+  values: z.record(z.string(), z.unknown()),
+  component_variants: z.record(z.string(), z.string()),
+  based_on: z.string().optional(),
+  validation_digest: z.string().optional(),
+})
+
 /** Question fields validated strictly against core dsh-user-questions. */
 export const askUserQuestionItemSchema = z.object({
   id: z.string(),
@@ -50,6 +62,43 @@ export const muxFrameSchema = z.discriminatedUnion('type', [
   // and must fail loud here, not reach the composer.
   z.object({ type: z.literal('question/requested'), sessionId: sessionIdSchema, questions: z.array(askUserQuestionItemSchema).min(1) }),
   z.object({ type: z.literal('question/resolved'), sessionId: sessionIdSchema, questionRpcId: rpcIdSchema, outcome: z.union([z.literal('answered'), z.literal('cancelled')]) }),
+  z.object({
+    type: z.literal('generative-ui/requested'), sessionId: sessionIdSchema,
+    surface: z.looseObject({
+      protocol_version: z.literal('0.1'), surface_id: z.string().min(1),
+      component_pack: z.object({ id: z.string().min(1), version: z.string().min(1) }),
+      root: z.unknown(),
+    }),
+    surfaceRevision: z.number().int().nonnegative(),
+    designProfile: uiDesignProfileSchema.optional(),
+  }),
+  z.object({
+    type: z.literal('generative-ui/resolved'), sessionId: sessionIdSchema,
+    generativeUiRpcId: rpcIdSchema, surfaceId: z.string().min(1),
+    outcome: z.union([z.literal('interacted'), z.literal('cancelled')]),
+  }),
+  // A committed Surface is a durable projection push. Keep the carrier
+  // schema aligned with MuxFrame: omitting this branch makes the browser
+  // silently drop every successful ui_present frame in readSse().
+  z.object({
+    type: z.literal('generative-ui/surface'), sessionId: sessionIdSchema,
+    surface_id: z.string().min(1), surface_revision: z.number().int().nonnegative(),
+    surface: z.looseObject({
+      protocol_version: z.literal('0.1'), surface_id: z.string().min(1),
+      component_pack: z.object({ id: z.string().min(1), version: z.string().min(1) }),
+      root: z.unknown(),
+    }),
+    app_scope_id: z.string().min(1),
+    app_ui_release: z.object({ release_id: z.string().min(1), digest: z.string().min(1) }),
+    designProfile: uiDesignProfileSchema.optional(),
+  }),
+  z.object({
+    type: z.literal('generative-ui/surface-closed'), sessionId: sessionIdSchema,
+    surface_id: z.string().min(1), surface_revision: z.number().int().nonnegative(),
+    reason: z.union([
+      z.literal('completed'), z.literal('cancelled'), z.literal('replaced'), z.literal('fallback'),
+    ]),
+  }),
   z.object({
     type: z.literal('session/queue'),
     sessionId: sessionIdSchema,

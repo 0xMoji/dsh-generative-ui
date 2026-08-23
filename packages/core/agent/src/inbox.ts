@@ -5,7 +5,15 @@
  */
 
 import type { MessageId } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionEventMap, UserMessage } from '@deepseek-ai/dsh-session'
+import type {
+  JsonValue,
+  Session,
+  SessionAppendDraft,
+  SessionEvent,
+  SessionEventMap,
+  SessionEventRegistry,
+  UserMessage,
+} from '@deepseek-ai/dsh-session'
 import type { InboxTarget } from './types.ts'
 
 /** Mutable state privately owned by an {@link Inbox}. */
@@ -19,6 +27,16 @@ export interface InboxNotifications {
   discarded(message: UserMessage): void
   /** Publish one claimed message inside its owning turn. */
   claimed(message: UserMessage, turn: number): void
+}
+
+/** Result of accepting one Plugin event with its durable Inbox fallback. */
+export interface CorrelatedInboxAppend {
+  /** The validated, ignorable Plugin event. */
+  external: SessionEvent
+  /** The standard DSH `agent/inbox/spliced` event. */
+  inbox: SessionEvent<'agent/inbox/spliced'>
+  /** Messages removed by the normalized Inbox splice. */
+  removed: UserMessage[]
 }
 
 /** A replay-once projection that incrementally consumes later inbox splices. */
@@ -145,6 +163,49 @@ export class Inbox {
     return this.mutate(target, start, deleteCount, inserted, true)
   }
 
+  /**
+   * Accept one external Plugin fact and its model-visible Inbox insertion as
+   * one Session transaction. Projection and notifications run only after both
+   * events are committed; callers may then schedule one wake-up.
+   * @param registry - the Host-owned external event registry.
+   * @param external - registered Plugin event and detached JSON payload.
+   * @param target - Inbox list to mutate.
+   * @param start - splice position using normal Array#splice semantics.
+   * @param deleteCount - maximum number of pending messages to remove.
+   * @param inserted - messages to insert.
+   * @returns the two committed events and removed messages.
+   * @throws when the Inbox mutation or external event validation fails; no
+   * event or projection is changed on failure.
+   */
+  spliceWithExternalEvent(
+    registry: SessionEventRegistry,
+    external: { type: string; payload: JsonValue },
+    target: InboxTarget,
+    start: number,
+    deleteCount: number,
+    inserted: UserMessage[],
+  ): CorrelatedInboxAppend {
+    const plan = this.planMutation(target, start, deleteCount, inserted, true)
+    if (plan === undefined) throw new Error('correlated Inbox append must change the Inbox')
+    const drafts: SessionAppendDraft = {
+      type: 'agent/inbox/spliced',
+      data: plan.splice as unknown as JsonValue,
+    }
+    const [externalEvent, inboxEvent] = registry.appendCorrelated(
+      this.session,
+      external.type,
+      external.payload,
+      drafts,
+    )
+    if (inboxEvent.type !== 'agent/inbox/spliced') {
+      throw new Error('correlated Inbox append returned an invalid companion event')
+    }
+    const removed = plan.inbox.splice(plan.actualStart, plan.actualDeleteCount, ...inboxEvent.data.inserted)
+    for (const message of removed) this.notifications.discarded(message)
+    for (const message of inboxEvent.data.inserted) this.notifications.inserted(message)
+    return { external: externalEvent, inbox: inboxEvent, removed }
+  }
+
   /** Locate one pending identity across both owned lists. */
   private locate(messageId: MessageId): { target: InboxTarget; index: number } | undefined {
     for (const target of ['next-turn', 'next-step'] as const) {
@@ -162,6 +223,30 @@ export class Inbox {
     inserted: UserMessage[],
     discardRemoved: boolean,
   ): UserMessage[] {
+    const plan = this.planMutation(target, start, deleteCount, inserted, discardRemoved)
+    if (plan === undefined) return []
+    const event = this.session.append('agent/inbox/spliced', plan.splice)
+    const removed = plan.inbox.splice(plan.actualStart, plan.actualDeleteCount, ...event.data.inserted)
+    if (discardRemoved) {
+      for (const message of removed) this.notifications.discarded(message)
+    }
+    for (const message of event.data.inserted) this.notifications.inserted(message)
+    return removed
+  }
+
+  /** Normalize and validate one mutation without touching durable state. */
+  private planMutation(
+    target: InboxTarget,
+    start: number,
+    deleteCount: number,
+    inserted: UserMessage[],
+    discardRemoved: boolean,
+  ): {
+    inbox: UserMessage[]
+    actualStart: number
+    actualDeleteCount: number
+    splice: SessionEventMap['agent/inbox/spliced']
+  } | undefined {
     const inbox = this.state[target]
     const truncatedStart = Math.trunc(start)
     const offset = Number.isNaN(truncatedStart) ? 0 : truncatedStart
@@ -173,7 +258,7 @@ export class Inbox {
       Math.max(Number.isNaN(truncatedDeleteCount) ? 0 : truncatedDeleteCount, 0),
       inbox.length - actualStart,
     )
-    if (actualDeleteCount === 0 && inserted.length === 0) return []
+    if (actualDeleteCount === 0 && inserted.length === 0) return undefined
     const outcome = discardRemoved && actualDeleteCount > 0 ? 'canceled' as const : undefined
     const splice = {
       target,
@@ -183,13 +268,7 @@ export class Inbox {
       ...(outcome === undefined ? {} : { outcome }),
     }
     this.validate(splice)
-    const event = this.session.append('agent/inbox/spliced', splice)
-    const removed = inbox.splice(actualStart, actualDeleteCount, ...event.data.inserted)
-    if (discardRemoved) {
-      for (const message of removed) this.notifications.discarded(message)
-    }
-    for (const message of event.data.inserted) this.notifications.inserted(message)
-    return removed
+    return { inbox, actualStart, actualDeleteCount, splice }
   }
 
   /** Apply one normalized durable splice to the projection. */

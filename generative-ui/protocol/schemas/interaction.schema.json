@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentic-harness.dev/generative-ui/0.1/interaction.schema.json",
+  "title": "Generative UI Interaction",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "event_id",
+    "idempotency_key",
+    "surface_id",
+    "surface_revision",
+    "component_id",
+    "action_id",
+    "action_kind",
+    "payload",
+    "state",
+    "source"
+  ],
+  "properties": {
+    "protocol_version": { "const": "0.1" },
+    "event_id": { "$ref": "#/$defs/id" },
+    "idempotency_key": { "$ref": "#/$defs/id" },
+    "surface_id": { "$ref": "#/$defs/id" },
+    "surface_revision": { "type": "integer", "minimum": 0 },
+    "component_id": { "$ref": "#/$defs/id" },
+    "action_id": { "$ref": "#/$defs/id" },
+    "action_kind": {
+      "enum": ["submit", "change", "select", "approve", "cancel", "navigate", "tool"]
+    },
+    "payload": { "$ref": "#/$defs/jsonObject" },
+    "state": { "$ref": "#/$defs/jsonObject" },
+    "source": { "const": "user" },
+    "client_timestamp": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]{0,127}$"
+    },
+    "jsonValue": {
+      "type": ["null", "boolean", "number", "string", "array", "object"]
+    },
+    "jsonObject": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/jsonValue" }
+    }
+  }
+}

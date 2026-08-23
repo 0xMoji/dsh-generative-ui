@@ -1,0 +1,20 @@
+{
+  "protocol_version": "0.1",
+  "event_id": "evt-expense-review-approve-001",
+  "idempotency_key": "idem-expense-review-approve-001",
+  "surface_id": "expense-review-2026-08-20",
+  "surface_revision": 0,
+  "component_id": "expense-approve-button",
+  "action_id": "approve-expenses",
+  "action_kind": "approve",
+  "payload": {
+    "decision": "approve",
+    "expense_ids": ["exp-001", "exp-002", "exp-003"]
+  },
+  "state": {
+    "selected_expense_ids": ["exp-001", "exp-002", "exp-003"],
+    "review_note": "已确认缺少发票的费用由人工补录。"
+  },
+  "source": "user",
+  "client_timestamp": "2026-08-20T12:00:00.000Z"
+}

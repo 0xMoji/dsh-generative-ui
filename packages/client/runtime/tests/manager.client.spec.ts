@@ -48,6 +48,56 @@ describe('instances', () => {
     expect(manager.get(S2).getSnapshot().pending).toEqual([])
   })
 
+  it('replays a pending Generative UI surface on session instantiation', () => {
+    const manager = new SessionManager(new FakeApiClient(), fakeRemote())
+    manager.handleHostEnvelope({ rpcId: 'h-ui' as never, payload: { type: 'host/session-added', sessionId: S1, blank: false } })
+    manager.handleMuxEnvelope({
+      rpcId: 'ui-1' as never,
+      payload: {
+        type: 'generative-ui/requested',
+        sessionId: S1,
+        surface: { protocol_version: '0.1', surface_id: 'surface-1', root: {} } as never,
+        surfaceRevision: 0,
+      },
+    })
+    expect(manager.getListSnapshot().items[0]?.pendingInteraction).toBe('question')
+    const session = manager.get(S1)
+    expect(session.getSnapshot().pending).toMatchObject([{ kind: 'generative-ui', payload: { surface: { surface_id: 'surface-1' } } }])
+
+    manager.handleMuxEnvelope({
+      rpcId: 'ui-resolved' as never,
+      payload: {
+        type: 'generative-ui/resolved',
+        sessionId: S1,
+        generativeUiRpcId: 'ui-1' as never,
+        surfaceId: 'surface-1',
+        outcome: 'interacted',
+      },
+    })
+    expect(session.getSnapshot().pending).toEqual([])
+    expect(manager.getListSnapshot().items[0]?.pendingInteraction).toBeUndefined()
+  })
+
+  it('keeps a committed Surface that arrives before the subscription fence', () => {
+    const manager = new SessionManager(new FakeApiClient(), fakeRemote())
+    manager.handleHostEnvelope({ rpcId: 'h-surface-race' as never, payload: { type: 'host/session-added', sessionId: S1, blank: false } })
+    manager.handleMuxEnvelope({
+      rpcId: 'surface-race' as never,
+      payload: {
+        type: 'generative-ui/surface',
+        sessionId: S1,
+        surface_id: 'surface-race',
+        surface_revision: 1,
+        surface: { protocol_version: '0.1', surface_id: 'surface-race', root: {} },
+      } as never,
+    })
+    manager.handleMuxEnvelope({
+      rpcId: 'subscribed-after-surface' as never,
+      payload: { type: 'session/subscribed', sessionId: S1, lastSeq: 0 },
+    })
+    expect(manager.get(S1).getSnapshot().surfaces).toMatchObject([{ surface_id: 'surface-race' }])
+  })
+
   it('retains every live answerable request and compacts resolutions before instantiation', () => {
     const api = new FakeApiClient()
     const manager = new SessionManager(api, fakeRemote())

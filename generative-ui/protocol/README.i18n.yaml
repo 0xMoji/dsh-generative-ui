@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write generative-ui/protocol/README.md
+README.md: 7c819b0b410d1050eea0c7f4f9f90bcdfd946391
+README.zh.md: 397681560b24b44f25900168e46f33a452d8073d

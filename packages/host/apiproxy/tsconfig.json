@@ -87,6 +87,9 @@
       "path": "../../interaction/user-questions"
     },
     {
+      "path": "../../interaction/generative-ui"
+    },
+    {
       "path": "../../workspace/workspace"
     },
     {

@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { LlmCallConfig, LlmFailure, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
-import type { AgentCancelCause, Session, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
+import type { AgentCancelCause, JsonValue, Session, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 export type { AgentCancelCause } from '@deepseek-ai/dsh-session'
 import type { Inbox } from './inbox.ts'
 import type { InboxTarget } from './types.ts'
@@ -102,6 +102,19 @@ export interface Agent {
    * @returns the task promise.
    */
   runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>
+
+  /**
+   * Accept one registered Plugin event with a correlated durable Inbox
+   * insertion. Implementations that expose the GenUI-capable runtime provide
+   * this bridge; callers must fail closed when it is unavailable instead of
+   * appending the two records independently.
+   */
+  acceptExternalInput?(
+    event: { type: string; payload: JsonValue },
+    message: UserMessage,
+    target: InboxTarget,
+    wakeup: boolean,
+  ): void
 
   /**
    * Route identified input to an inbox boundary and optionally wake the driver.

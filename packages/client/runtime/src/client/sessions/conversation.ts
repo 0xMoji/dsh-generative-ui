@@ -12,7 +12,7 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { LlmRetryEventData } from '@deepseek-ai/dsh-llm-retry/types'
 import type { TodoItem } from '@deepseek-ai/dsh-session/types'
 import type {
-  RpcError, SessionId, SubagentAddress, ToolCallView, ToolResultView,
+  MuxFrame, RpcError, SessionId, SubagentAddress, ToolCallView, ToolResultView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import type { PendingInteraction } from './pending.ts'
 import type { ContextProvenanceView, KnownContextForm } from './context-provenance.ts'
@@ -445,6 +445,8 @@ export interface ConversationSnapshot {
   partial: PartialAssistant | null
   runningCalls: readonly RunningToolCall[]
   pending: readonly PendingInteraction[]
+  /** Durable Generative UI surfaces restored from the session event projection. */
+  surfaces?: readonly GenerativeUiSurfaceFrame[]
   /** Authoritative transient inbox snapshot, including queued and steering placements. */
   queue: readonly QueuedMessage[]
   running: boolean
@@ -475,3 +477,6 @@ export interface ConversationSnapshot {
   blank: boolean
   lastAgentError: string | null
 }
+
+/** Client-safe committed Surface frame; kept structural so runtime stays independent of the optional UI package. */
+export type GenerativeUiSurfaceFrame = Extract<MuxFrame, { type: 'generative-ui/surface' }>

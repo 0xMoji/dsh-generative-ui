@@ -27,7 +27,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { Scope } from '@deepseek-ai/dsh-scope'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import type { EpochHeader, RequestContext, Session, SessionId, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
+import type { EpochHeader, JsonValue, RequestContext, Session, SessionId, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
 import { canonicalHeader, headerEquals } from '@deepseek-ai/dsh-session'
 import { joinContextSections, renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
@@ -129,6 +129,32 @@ export class ReactLoopAgent implements Agent {
 
   inject(input: UserMessage): void {
     this.send(input, 'next-step', false)
+  }
+
+  /**
+   * Accept a Plugin fact and its model-visible Inbox message through the
+   * Session Event Registry's correlated append path. The wake is requested
+   * only after both durable events and the live projection have succeeded.
+   */
+  acceptExternalInput(
+    event: { type: string; payload: JsonValue },
+    message: UserMessage,
+    target: InboxTarget,
+    wakeup: boolean,
+  ): void {
+    const wakingAfterAbort = wakeup && this.phase.kind !== 'idle' && this.phase.abort.signal.aborted
+    const resolvedTarget = wakingAfterAbort ? 'next-turn' : target
+    const registry = this.loopCtx.get('sessionEventRegistry')
+    if (registry === undefined) throw new Error('agent external input requires the Session Event Registry')
+    this.inbox.spliceWithExternalEvent(
+      registry,
+      event,
+      resolvedTarget,
+      Infinity,
+      0,
+      [message],
+    )
+    if (wakeup) this.wakeDriver(wakingAfterAbort)
   }
 
   cancel(cause: AgentCancelCause, options: CancelOptions = {}): void {

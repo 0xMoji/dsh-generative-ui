@@ -1,0 +1,109 @@
+{
+  "protocol_version": "0.1",
+  "surface_id": "expense-review-2026-08-20",
+  "component_pack": { "id": "office", "version": "0.1" },
+  "title": "费用审核",
+  "presentation": {
+    "placement": "inline",
+    "fallback_text": "有 3 笔费用待审核，总额 ¥2,460.00。请批准、退回或打开明细。",
+    "fallback_markdown": "### 费用审核\n\n- 待审核：3 笔\n- 合计：¥2,460.00\n- 风险提示：1 笔缺少发票附件",
+    "closeable": false
+  },
+  "state": {
+    "currency": "CNY",
+    "total": 2460,
+    "pending_count": 3,
+    "risk_count": 1,
+    "expenses": [
+      { "id": "exp-001", "merchant": "上海云杉酒店", "category": "差旅", "amount": 1280, "invoice": "matched" },
+      { "id": "exp-002", "merchant": "北京飞书信息", "category": "软件订阅", "amount": 680, "invoice": "matched" },
+      { "id": "exp-003", "merchant": "深圳南方航空", "category": "差旅", "amount": 500, "invoice": "missing" }
+    ]
+  },
+  "root": {
+    "type": "Stack",
+    "id": "expense-review-root",
+    "props": { "direction": "vertical", "gap": "md" },
+    "children": [
+      {
+        "type": "Summary",
+        "id": "expense-summary",
+        "props": { "title": "费用审核", "caption": "3 笔待审核 · ¥2,460.00" }
+      },
+      {
+        "type": "Alert",
+        "id": "expense-risk-alert",
+        "props": { "tone": "warning", "text": "1 笔费用缺少发票附件，批准前请确认。" }
+      },
+      {
+        "type": "Table",
+        "id": "expense-table",
+        "bind": { "rows": "state.expenses" },
+        "props": {
+          "columns": [
+            { "key": "merchant", "label": "商户" },
+            { "key": "category", "label": "类别" },
+            { "key": "amount", "label": "金额" },
+            { "key": "invoice", "label": "发票" }
+          ],
+          "row_key": "id"
+        }
+      },
+      {
+        "type": "Actions",
+        "id": "expense-actions",
+        "props": { "layout": "inline" },
+        "children": [
+          {
+            "type": "Button",
+            "id": "expense-approve-button",
+            "action_id": "approve-expenses",
+            "props": { "tone": "primary", "label": "批准入账" }
+          },
+          {
+            "type": "Button",
+            "id": "expense-reject-button",
+            "action_id": "reject-expenses",
+            "props": { "tone": "secondary", "label": "退回补充" }
+          },
+          {
+            "type": "Button",
+            "id": "expense-detail-button",
+            "action_id": "open-expense-detail",
+            "props": { "tone": "ghost", "label": "打开明细" }
+          }
+        ]
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "approve-expenses",
+      "label": "批准入账",
+      "kind": "agent",
+      "event": "expense.review.submit",
+      "payload": { "decision": "approve" },
+      "requires_confirmation": true
+    },
+    {
+      "id": "reject-expenses",
+      "label": "退回补充",
+      "kind": "agent",
+      "event": "expense.review.submit",
+      "payload": { "decision": "reject" }
+    },
+    {
+      "id": "open-expense-detail",
+      "label": "打开明细",
+      "kind": "navigation",
+      "event": "expense.review.open-detail",
+      "payload": { "view": "expense-detail" }
+    }
+  ],
+  "fallback": {
+    "text": "有 3 笔费用待审核，总额 ¥2,460.00。",
+    "markdown": "### 费用审核\n\n请批准入账、退回补充，或打开费用明细。",
+    "action_ids": ["approve-expenses", "reject-expenses", "open-expense-detail"]
+  },
+  "metadata": { "domain": "accounting", "workflow": "review" }
+}

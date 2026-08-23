@@ -88,9 +88,16 @@ import type { ApprovalOutcome, ApprovalRequestId } from '@deepseek-ai/dsh-user-a
 // Side-effect type import: resolves the `approval/request` waterfall and
 // `ctx.get('approval')` without a value dependency on the seam (optional composition).
 import type {} from '@deepseek-ai/dsh-user-approval'
+// Optional capability seam: the gateway supplies the browser provider only
+// when a deployment composes the Generative UI Service Definition.
+import { foldGenerativeUiSurfaces } from '@deepseek-ai/dsh-generative-ui'
+import type { GenerativeUiCloseRequest, GenerativeUiPresentRequest, GenerativeUiUpdateRequest, UiCatalogQuery, UiComponentDefinition, UiComponentPackManifest, UiInteraction, UiPresentReceipt, UiReceipt, UiSurfaceFrame, UiSurfaceSpec } from '@deepseek-ai/dsh-generative-ui'
+import type { UiAppReleaseBinding, UiDesignDraft, UiDesignProfile } from '@deepseek-ai/dsh-generative-ui/types'
+import type {} from '@deepseek-ai/dsh-generative-ui'
 import { approvalResponsePayloadSchema } from './api/approvals.schema.ts'
 import { imageLimitsProjectionSchema, sessionListMetadataProjectionSchema } from './api/sessions.schema.ts'
 import { questionResponsePayloadSchema } from './api/questions.schema.ts'
+import { generativeUiResponsePayloadSchema } from './api/generative-ui.schema.ts'
 import type { ClientResponse, RpcError, RpcReceipt, RpcRequest, RpcResponse } from './api/rpc.ts'
 import { RpcId } from './api/rpc.ts'
 import type {
@@ -681,6 +688,130 @@ interface PendingQuestion {
   onAbort?: () => void
 }
 
+/** One host-owned declarative surface wait, addressed by its stable rpc id. */
+interface PendingGenerativeUi {
+  rpcId: RpcId
+  sessionId: SessionId
+  surface: UiSurfaceSpec
+  surfaceRevision: number
+  /** Design profile resolved when the surface was requested. */
+  designProfile?: UiDesignProfile
+  resolve(interaction: UiInteraction): void
+  reject(error: Error): void
+  signal?: AbortSignal
+  onAbort?: () => void
+}
+
+/** Host-side cache of a committed Surface; the Session Log remains authoritative. */
+interface CommittedGenerativeUi extends UiSurfaceFrame {
+  sessionId: SessionId
+  idempotencyKey: string
+  lastUpdateIdempotencyKey?: string
+}
+
+function generativeUiSurfaceKey(sessionId: SessionId, surfaceId: string): string {
+  return `${sessionId}:${surfaceId}`
+}
+
+/** Validate a response against the exact surface that is waiting. */
+function matchesGenerativeUi(
+  payload: { sessionId: SessionId; surface_id: string; interaction: UiInteraction },
+  pending: PendingGenerativeUi,
+): boolean {
+  if (payload.sessionId !== pending.sessionId || payload.surface_id !== pending.surface.surface_id) return false
+  const interaction = payload.interaction
+  if (
+    interaction.surface_id !== pending.surface.surface_id
+    || interaction.surface_revision !== pending.surfaceRevision
+  ) return false
+  const action = pending.surface.actions?.find(candidate => candidate.id === interaction.action_id)
+  return action !== undefined && interaction.component_id.trim() !== ''
+}
+
+/** Validate that an interaction names a rendered component, not just an arbitrary id. */
+function surfaceContainsNode(node: UiSurfaceSpec['root'], componentId: string): boolean {
+  if (node.id === componentId) return true
+  return node.children?.some(child => surfaceContainsNode(child, componentId)) ?? false
+}
+
+/** Enforce the active trusted Component Pack's executable composition contract. */
+function validateTrustedSurface(surface: UiSurfaceSpec, pack: { id: string; version: string; components: UiComponentDefinition[] }): void {
+  if (surface.component_pack.id !== pack.id || !compatibleComponentPackVersion(surface.component_pack.version, pack.version)) {
+    throw new Error(`Generative UI Surface requires trusted Component Pack ${pack.id}@${pack.version}`)
+  }
+  const definitions = new Map(pack.components.map(component => [component.type.toLowerCase(), component] as const))
+  const visit = (node: UiSurfaceSpec['root']): void => {
+    const normalizedType = node.type.toLowerCase()
+    const definition = definitions.get(normalizedType)
+      ?? (['linechart', 'barchart', 'areachart'].includes(normalizedType) ? definitions.get('chart') : undefined)
+    if (definition === undefined) throw new Error(`Generative UI component is not in the active Component Pack: ${node.type}`)
+    const props = node.props ?? {}
+    const knownProps = new Set(definition.props)
+    for (const key of Object.keys(props)) {
+      if (!knownProps.has(key)) throw new Error(`${node.type}.${key} is not declared by the Component Pack`)
+    }
+    for (const key of definition.required_props ?? []) {
+      if (!Object.hasOwn(props, key)) throw new Error(`${node.type}.${key} is required`)
+    }
+    if (definition.allowed_children !== undefined) {
+      const allowed = new Set(definition.allowed_children.map(type => type.toLowerCase()))
+      for (const child of node.children ?? []) {
+        if (!allowed.has(child.type.toLowerCase())) throw new Error(`${node.type} cannot contain ${child.type}`)
+      }
+    }
+    for (const [key, value] of Object.entries(props)) {
+      const expected = definition.prop_types?.[key]
+      if (expected === undefined) continue
+      const actual = Array.isArray(value) ? 'array' : value === null ? 'object' : typeof value
+      const numericInputValue = node.type.toLowerCase() === 'input' && key === 'value' && actual === 'number'
+      if (actual !== expected && !numericInputValue) throw new Error(`${node.type}.${key} expects ${expected}`)
+    }
+    if (node.type.toLowerCase() === 'chart' || ['linechart', 'barchart', 'areachart'].includes(node.type.toLowerCase())) {
+      const data = props.data
+      const valueKey = typeof props.valueKey === 'string' && props.valueKey !== '' ? props.valueKey : 'value'
+      if (data !== undefined && (!Array.isArray(data) || data.some((item) => {
+        if (typeof item === 'number') return !Number.isFinite(item)
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) return true
+        const value = (item as Record<string, unknown>)[valueKey]
+        return typeof value !== 'number' && (typeof value !== 'string' || !Number.isFinite(Number(value)))
+      }))) throw new Error(`${node.type}.data contains malformed chart values`)
+    }
+    if (node.type.toLowerCase() === 'table') {
+      const columns = props.columns
+      if (!Array.isArray(columns) || columns.length === 0 || columns.some(column => typeof column !== 'object' || column === null || typeof (column as Record<string, unknown>).key !== 'string')) {
+        throw new Error('Table.columns must contain keyed column definitions')
+      }
+    }
+    if (node.type.toLowerCase() === 'select' || node.type.toLowerCase() === 'filter') {
+      const options = props.options
+      if (options !== undefined && (!Array.isArray(options) || options.some(option => typeof option !== 'string' && (typeof option !== 'object' || option === null)))) {
+        throw new Error(`${node.type}.options is malformed`)
+      }
+    }
+    for (const child of node.children ?? []) visit(child)
+  }
+  visit(surface.root)
+  const fallbackText = surface.fallback?.text ?? surface.presentation?.fallback_text
+  if (fallbackText?.trim() === undefined || fallbackText.trim() === '') {
+    throw new Error('Generative UI Surface requires a text fallback')
+  }
+}
+
+/** Accept the first protocol's short version spelling while keeping one trusted pack. */
+function compatibleComponentPackVersion(requested: string, trusted: string): boolean {
+  return requested === trusted || (requested === '0.1' && trusted === '0.1.0')
+}
+
+/** Keep the Host's semantic action classification identical to the client renderer. */
+function generativeUiInteractionKind(action: NonNullable<UiSurfaceSpec['actions']>[number]): UiInteraction['action_kind'] {
+  switch (action.kind) {
+    case 'navigation': return 'navigate'
+    case 'tool': return 'tool'
+    case 'local': return 'change'
+    case 'agent': return action.event.endsWith('.approve') ? 'approve' : 'submit'
+  }
+}
+
 /** Validate one answer batch against the exact question request it resolves. */
 function matchesQuestions(payload: QuestionResponsePayload, pending: PendingQuestion): boolean {
   if (payload.sessionId !== pending.sessionId) return false
@@ -1097,6 +1228,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   /** Serializes path ownership and explicit title checks with Workspace mutations. */
   let workspaceCreationChain = Promise.resolve()
   const pendingQuestions = new Map<RpcId, PendingQuestion>()
+  const pendingGenerativeUi = new Map<RpcId, PendingGenerativeUi>()
+  const committedGenerativeUi = new Map<string, CommittedGenerativeUi>()
+  const generativeUiUpdateReceipts = new Map<string, { key: string; receipt: UiReceipt }>()
   const pendingApprovals = new Map<RpcId, PendingApproval>()
   const muxQueues = new Set<FrameQueue<RpcRequest<MuxFrame>>>()
   const imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
@@ -1245,6 +1379,49 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     for (const queue of muxQueues) queue.push(envelope)
   }
 
+  /**
+   * Replay active durable Generative UI Surfaces after a cold transcript read.
+   *
+   * `session.history` intentionally does not resume an Agent, so a browser can
+   * load a transcript whose UI projection is active in the log while the mux
+   * connection has never received a Surface frame for it. The normal mux-open
+   * baseline handles already-attached sessions; this helper is also called by
+   * the history route for detached/cold sessions so refresh and old-session
+   * navigation cannot reduce an active UI to a settled text row.
+   */
+  function publishSurfaceBaseline(
+    source: Pick<Session, 'id' | 'events'>,
+    requireAgent = true,
+  ): void {
+    const agent = ctx.agents.get(source.id)
+    if (requireAgent && agent?.session !== source) return
+    const projection = foldGenerativeUiSurfaces(source.events as unknown as { type: string; data: JsonValue }[])
+    const designProfile = ctx.get('generativeUiDesign')?.catalog().profile
+    for (const restored of projection.surfaces.filter(item => item.status === 'active')) {
+      const committed: CommittedGenerativeUi = {
+        sessionId: source.id,
+        surface_id: restored.surface_id,
+        surface_revision: restored.revision,
+        surface: restored.surface,
+        app_scope_id: restored.app_scope_id,
+        app_ui_release: { ...restored.app_ui_release },
+        idempotencyKey: restored.surface.idempotency_key ?? restored.surface_id,
+        ...designProfile === undefined ? {} : { designProfile },
+      }
+      committedGenerativeUi.set(generativeUiSurfaceKey(source.id, committed.surface_id), committed)
+      broadcast({
+        type: 'generative-ui/surface',
+        sessionId: source.id,
+        surface_id: committed.surface_id,
+        surface_revision: committed.surface_revision,
+        surface: committed.surface,
+        app_scope_id: committed.app_scope_id,
+        app_ui_release: committed.app_ui_release,
+        ...committed.designProfile === undefined ? {} : { designProfile: committed.designProfile },
+      })
+    }
+  }
+
   // Projection change feed → session/projection push frames. The carrier
   // mints the wire frame (the Service Definition package holds no wire vocabulary); the
   // child activates only when a projection registry is composed, and the
@@ -1335,6 +1512,18 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     })
   }
 
+  /** Remove a UI wait before resolving it so the first claimant wins. */
+  function claimGenerativeUi(pending: PendingGenerativeUi, outcome: 'interacted' | 'cancelled'): void {
+    pendingGenerativeUi.delete(pending.rpcId)
+    if (pending.signal !== undefined && pending.onAbort !== undefined) {
+      pending.signal.removeEventListener('abort', pending.onAbort)
+    }
+    broadcast({
+      type: 'generative-ui/resolved', sessionId: pending.sessionId,
+      generativeUiRpcId: pending.rpcId, surfaceId: pending.surface.surface_id, outcome,
+    })
+  }
+
   const disposeProvider = ctx.userQuestions.registerProvider({
     ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> {
       const sessionId = request.agent?.id
@@ -1372,6 +1561,289 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         'web user-questions provider was disposed', 'ASK_ABORTED'))
     }
   }, 'api-proxy: user-questions provider')
+
+  // Generative UI is an optional provider. A deployment that does not compose
+  // the Service Definition keeps the existing API surface unchanged. When it
+  // is composed, ui_present commits a Surface fact immediately and the client
+  // receives a durable projection frame; user interaction is a later unary
+  // request and never owns the Agent tool's lifetime.
+  ctx.inject(['generativeUi'], (generativeUiCtx) => {
+    const bindingFor = (): UiAppReleaseBinding => {
+      const profileContext = ctx.get('dshProfileContext') as { appScopeId?: string } | undefined
+      const profile = ctx.get('generativeUiDesign')?.catalog().profile
+      const version = profile?.version ?? '1'
+      return {
+        // The launcher supplies this in a real DSH Profile. The local value is
+        // only a test/headless fallback and is never used as a filesystem key.
+        app_scope_id: profileContext?.appScopeId ?? 'app_local',
+        app_ui_release: {
+          release_id: `genui-reference-${version}`,
+          digest: `sha256:genui-reference-${version}`,
+        },
+      }
+    }
+
+    const frameFor = (surface: CommittedGenerativeUi): RpcRequest<MuxFrame> => ({
+      rpcId: RpcId(randomUUID()),
+      payload: {
+        type: 'generative-ui/surface',
+        sessionId: surface.sessionId,
+        surface_id: surface.surface_id,
+        surface_revision: surface.surface_revision,
+        surface: surface.surface,
+        app_scope_id: surface.app_scope_id,
+        app_ui_release: surface.app_ui_release,
+        ...surface.designProfile === undefined ? {} : { designProfile: surface.designProfile },
+      },
+    })
+
+    const committedFor = (agent: Agent, surfaceId: string): CommittedGenerativeUi | undefined => {
+      const key = generativeUiSurfaceKey(agent.id, surfaceId)
+      const cached = committedGenerativeUi.get(key)
+      if (cached !== undefined) return cached
+      const projection = foldGenerativeUiSurfaces(agent.session.events as unknown as { type: string; data: JsonValue }[])
+      const restored = projection.surfaces.find(item => item.surface_id === surfaceId && item.status === 'active')
+      if (restored === undefined) return undefined
+      const profile = ctx.get('generativeUiDesign')?.catalog().profile
+      const committed: CommittedGenerativeUi = {
+        sessionId: agent.id,
+        surface_id: restored.surface_id,
+        surface_revision: restored.revision,
+        surface: restored.surface,
+        app_scope_id: restored.app_scope_id,
+        app_ui_release: { ...restored.app_ui_release },
+        idempotencyKey: restored.surface.idempotency_key ?? restored.surface_id,
+        ...restored.last_update_idempotency_key === undefined ? {} : { lastUpdateIdempotencyKey: restored.last_update_idempotency_key },
+        ...profile === undefined ? {} : { designProfile: profile },
+      }
+      committedGenerativeUi.set(key, committed)
+      return committed
+    }
+
+    const disposeGenerativeUi = generativeUiCtx.generativeUi.registerProvider({
+      async catalog(query: UiCatalogQuery) {
+        const design = ctx.get('generativeUiDesign')
+        if (design === undefined) throw new Error('Generative UI catalog requires the trusted Design Registry')
+        const catalog = design.catalog()
+        const pack = catalog.component_packs[0] as { id: string; version: string; components: UiComponentDefinition[] } | undefined
+        if (pack === undefined) throw new Error('Generative UI has no active Component Pack')
+        const available: UiComponentDefinition[] = pack.components
+        const terms = [...query.capabilities ?? [], query.intent ?? '']
+          .join(' ')
+          .toLowerCase()
+          .split(/[^\p{L}\p{N}]+/u)
+          .filter(Boolean)
+        const matches = terms.length === 0 ? available : available.filter((component) => {
+          const haystack = [component.type, component.description, ...component.props, ...component.events, ...component.capabilities ?? []].join(' ').toLowerCase()
+          return terms.some(term => haystack.includes(term))
+        })
+        const foundation = available.filter(component => ['stack', 'actions', 'heading', 'text', 'divider', 'button'].includes(component.type.toLowerCase()))
+        const ordered = query.limit === undefined
+          ? available
+          : [...new Map([...foundation, ...matches].map(component => [component.type.toLowerCase(), component])).values()]
+        const components: UiComponentDefinition[] = (ordered.length === 0 ? available : ordered)
+          .slice(0, Math.min(64, Math.max(1, query.limit ?? ordered.length)))
+          .map(component => structuredClone(component))
+        return {
+          protocol_version: '0.1',
+          component_pack: { id: pack.id, version: pack.version },
+          placement: ['inline', 'workspace'] as const,
+          root_component: 'Stack',
+          composition_guidance: [
+            'Use Stack as the root node for every Surface.',
+            'Use only the component types listed in this catalog; do not invent container, page, card, grid, or dashboard node types.',
+            'Choose the smallest sufficient structure for the task: collect with Form/Input/Select, make one decision with Status/Evidence/Approval, compare with Metric/Chart/Table, recover with Empty/Error plus an action, and use workspace only for ongoing analysis.',
+            'Do not default to a dashboard or reuse a previous Surface layout when the task has a different intent. A new task should visibly change the information hierarchy.',
+            'Stack layout props are real: use layout=stack, grid, split, or cluster with safe direction, columns, gap, align, and justify values when the task benefits from a different arrangement.',
+            'grid is a Stack layout prop, not a component type. Design variants are applied by the active profile; do not send a top-level variant field.',
+            'Nest children only under the allowed_children rules returned for each component.',
+          ],
+          components,
+          limits: { max_nodes: 200, max_depth: 8 },
+        }
+      },
+      async update(request: GenerativeUiUpdateRequest) {
+        const agent = request.agent
+        const sessionId = agent?.id
+        if (agent === undefined || sessionId === undefined) throw new Error('ui_update requires an agent-owned session')
+        const design = ctx.get('generativeUiDesign')
+        const componentPacks = design?.catalog().component_packs as UiComponentPackManifest[] | undefined
+        const pack = componentPacks?.find(candidate => (
+          candidate.id === request.surface.component_pack.id
+          && compatibleComponentPackVersion(request.surface.component_pack.version, candidate.version)
+        ))
+        if (pack === undefined) throw new Error('ui_update requires an active trusted Component Pack')
+        validateTrustedSurface(request.surface, pack)
+        const key = generativeUiSurfaceKey(sessionId, request.surface_id)
+        if (request.idempotency_key !== undefined) {
+          const previous = generativeUiUpdateReceipts.get(key)
+          if (previous?.key === request.idempotency_key) return previous.receipt
+        }
+        const current = committedFor(agent, request.surface_id)
+        if (current === undefined) return { status: 'stale', surface_id: request.surface_id, surface_revision: 0 }
+        if (request.idempotency_key !== undefined && current.lastUpdateIdempotencyKey === request.idempotency_key) {
+          const contentChanged = JSON.stringify(request.surface) !== JSON.stringify(current.surface)
+          if (request.base_revision !== current.surface_revision - 1 || contentChanged) {
+            return { status: 'invalid', surface_id: current.surface_id, surface_revision: current.surface_revision, errors: ['idempotency_key was reused with different update content'] }
+          }
+          return { status: 'accepted', surface_id: current.surface_id, surface_revision: current.surface_revision, next_revision: current.surface_revision }
+        }
+        if (current.surface_revision !== request.base_revision) {
+          return { status: 'stale', surface_id: current.surface_id, surface_revision: current.surface_revision }
+        }
+        if (request.surface.surface_id !== current.surface_id) {
+          return { status: 'invalid', surface_id: current.surface_id, surface_revision: current.surface_revision, errors: ['surface_id cannot change during ui_update'] }
+        }
+        const registry = ctx.get('sessionEventRegistry')
+        if (registry === undefined) throw new Error('Generative UI requires DSH Session Event Registry')
+        const nextRevision = current.surface_revision + 1
+        registry.append(agent.session, 'ui/surface-updated', {
+          app_scope_id: current.app_scope_id,
+          app_ui_release: current.app_ui_release,
+          surface_id: current.surface_id,
+          base_revision: current.surface_revision,
+          revision: nextRevision,
+          ...request.idempotency_key === undefined ? {} : { idempotency_key: request.idempotency_key },
+          surface: request.surface,
+        } as unknown as JsonValue)
+        const next: CommittedGenerativeUi = {
+          ...current,
+          surface_revision: nextRevision,
+          surface: structuredClone(request.surface),
+          ...request.idempotency_key === undefined ? {} : { lastUpdateIdempotencyKey: request.idempotency_key },
+        }
+        committedGenerativeUi.set(key, next)
+        for (const queue of muxQueues) queue.push(frameFor(next))
+        const receipt: UiReceipt = { status: 'accepted', surface_id: next.surface_id, surface_revision: nextRevision, next_revision: nextRevision }
+        if (request.idempotency_key !== undefined) generativeUiUpdateReceipts.set(key, { key: request.idempotency_key, receipt })
+        return receipt
+      },
+      async close(request: GenerativeUiCloseRequest) {
+        const agent = request.agent
+        const sessionId = agent?.id
+        if (agent === undefined || sessionId === undefined) throw new Error('ui_close requires an agent-owned session')
+        const key = generativeUiSurfaceKey(sessionId, request.surface_id)
+        const current = committedFor(agent, request.surface_id)
+        if (current === undefined) return { status: 'stale', surface_id: request.surface_id, surface_revision: 0 }
+        if (current.surface_revision !== request.revision) {
+          return { status: 'stale', surface_id: current.surface_id, surface_revision: current.surface_revision }
+        }
+        const registry = ctx.get('sessionEventRegistry')
+        if (registry === undefined) throw new Error('Generative UI requires DSH Session Event Registry')
+        registry.append(agent.session, 'ui/surface-closed', {
+          app_scope_id: current.app_scope_id,
+          app_ui_release: current.app_ui_release,
+          surface_id: current.surface_id,
+          revision: current.surface_revision,
+          reason: request.reason ?? 'completed',
+        } as unknown as JsonValue)
+        committedGenerativeUi.delete(key)
+        generativeUiUpdateReceipts.delete(key)
+        for (const queue of muxQueues) queue.push({
+          rpcId: RpcId(randomUUID()),
+          payload: {
+            type: 'generative-ui/surface-closed',
+            sessionId,
+            surface_id: current.surface_id,
+            surface_revision: current.surface_revision,
+            reason: request.reason ?? 'completed',
+          },
+        })
+        return { status: 'accepted', surface_id: current.surface_id, surface_revision: current.surface_revision }
+      },
+      present(request: GenerativeUiPresentRequest): Promise<UiPresentReceipt> {
+        const agent = request.agent
+        const sessionId = agent?.id
+        if (agent === undefined || sessionId === undefined) {
+          return Promise.reject(new Error('web Generative UI requires an agent-owned session'))
+        }
+        if (request.signal?.aborted) return Promise.reject(new Error('ui_present was aborted before commit'))
+        const surfaceId = request.surface.surface_id
+        const idempotencyKey = request.surface.idempotency_key ?? surfaceId
+        const cacheKey = generativeUiSurfaceKey(sessionId, surfaceId)
+        const existing = committedGenerativeUi.get(cacheKey)
+        if (existing !== undefined) {
+          if (existing.idempotencyKey !== idempotencyKey || JSON.stringify(existing.surface) !== JSON.stringify(request.surface)) {
+            return Promise.reject(new Error(`Generative UI Surface ${surfaceId} already exists with different content`))
+          }
+          return Promise.resolve({
+            surface_id: existing.surface_id,
+            ...existing.surface.surface_key === undefined ? {} : { surface_key: existing.surface.surface_key },
+            revision: existing.surface_revision,
+            status: 'duplicate',
+            placement: existing.surface.presentation?.placement ?? 'inline',
+            app_scope_id: existing.app_scope_id,
+            app_ui_release: existing.app_ui_release,
+          })
+        }
+        const registry = ctx.get('sessionEventRegistry')
+        if (registry === undefined) return Promise.reject(new Error('Generative UI requires DSH Session Event Registry'))
+        const generativeUiDesign = ctx.get('generativeUiDesign')
+        const componentPacks = generativeUiDesign?.catalog().component_packs as UiComponentPackManifest[] | undefined
+        const pack = componentPacks?.find(candidate => (
+          candidate.id === request.surface.component_pack.id
+          && compatibleComponentPackVersion(request.surface.component_pack.version, candidate.version)
+        ))
+        if (pack === undefined) return Promise.reject(new Error('ui_present requires an active trusted Component Pack'))
+        try {
+          validateTrustedSurface(request.surface, pack)
+        } catch (error) {
+          return Promise.reject(error)
+        }
+        const binding = bindingFor()
+        const payload = {
+          ...binding,
+          surface_id: surfaceId,
+          ...request.surface.surface_key === undefined ? {} : { surface_key: request.surface.surface_key },
+          revision: 1 as const,
+          surface: request.surface,
+        }
+        registry.append(agent.session, 'ui/surface-created', payload as unknown as JsonValue)
+        const committed: CommittedGenerativeUi = {
+          sessionId,
+          surface_id: surfaceId,
+          surface_revision: 1,
+          surface: structuredClone(request.surface),
+          app_scope_id: binding.app_scope_id,
+          app_ui_release: { ...binding.app_ui_release },
+          idempotencyKey,
+          ...generativeUiDesign === undefined ? {} : { designProfile: generativeUiDesign.catalog().profile },
+        }
+        committedGenerativeUi.set(cacheKey, committed)
+        const envelope = frameFor(committed)
+        for (const queue of muxQueues) queue.push(envelope)
+        return Promise.resolve({
+          surface_id: committed.surface_id,
+          ...request.surface.surface_key === undefined ? {} : { surface_key: request.surface.surface_key },
+          revision: committed.surface_revision,
+          status: 'committed',
+          placement: request.surface.presentation?.placement ?? 'inline',
+          app_scope_id: committed.app_scope_id,
+          app_ui_release: committed.app_ui_release,
+        })
+      },
+    })
+    const disposeGenerativeUiSessionCache = ctx.on('session/disposed', (session: Session) => {
+      const prefix = `${session.id}:`
+      for (const key of committedGenerativeUi.keys()) {
+        if (key.startsWith(prefix)) committedGenerativeUi.delete(key)
+      }
+      for (const key of generativeUiUpdateReceipts.keys()) {
+        if (key.startsWith(prefix)) generativeUiUpdateReceipts.delete(key)
+      }
+      for (const pending of [...pendingGenerativeUi.values()]) {
+        if (pending.sessionId !== session.id) continue
+        claimGenerativeUi(pending, 'cancelled')
+        pending.reject(new Error('the session was disposed before the user interaction'))
+      }
+    })
+    generativeUiCtx.effect(() => () => {
+      disposeGenerativeUi()
+      disposeGenerativeUiSessionCache()
+      committedGenerativeUi.clear()
+      generativeUiUpdateReceipts.clear()
+    }, 'api-proxy: generative-ui provider')
+  })
 
   // --- Approval pending registry ------------------------------------------
   // The proxy is the approval channel for every agent this host owns: an ask
@@ -1840,6 +2312,32 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     return { code: 'internal', message: 'settings service is absent: this deployment does not mount a settings provider (e.g. @deepseek-ai/dsh-settings-file) in its composition', details: {} }
   }
 
+  /** Missing-service report for the optional Generative UI Design Registry. */
+  function generativeUiDesignAbsent(): RpcError {
+    return { code: 'internal', message: 'Generative UI Design Registry is absent: this deployment does not mount @deepseek-ai/dsh-generative-ui/design', details: {} }
+  }
+
+  /** Map Design Registry validation and optimistic-concurrency failures to the wire vocabulary. */
+  function generativeUiDesignFailure<T>(request: RpcRequest<unknown>, error: unknown): RpcResponse<T> {
+    const designError = error as { code?: string; expectedRevision?: number; actualRevision?: number }
+    if (designError.code === 'REVISION_CONFLICT') {
+      return err(request, {
+        code: 'settings-conflict',
+        message: error instanceof Error ? error.message : String(error),
+        details: {
+          ns: 'generative-ui',
+          expected: designError.expectedRevision ?? -1,
+          actual: designError.actualRevision ?? -1,
+        },
+      })
+    }
+    return err(request, {
+      code: 'bad-request',
+      message: error instanceof Error ? error.message : String(error),
+      details: { issues: [] },
+    })
+  }
+
   /** Open one Host-resolved target and map native failures onto the wire vocabulary. */
   async function openTarget(
     request: RpcRequest<unknown>, path: string, signal: AbortSignal,
@@ -2192,6 +2690,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           const scope = await presenterScopeFor(sessionId, sourceSession(source))
           const cut = historyCutOf(source, beforeSeq === undefined)
           const page = historyPage(ctx, cut.events, beforeSeq, maxMessages, scope)
+          if (beforeSeq === undefined) {
+            if (source.kind === 'attached') publishSurfaceBaseline(source.session, false)
+            else publishSurfaceBaseline({ id: source.header.id, events: source.events }, false)
+          }
           return ok(request, {
             events: page.events,
             hasMore: page.hasMore,
@@ -3255,6 +3757,132 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       mutate: request => settingsWrite(request, request.payload.ns, 'mutate', request.payload.ops, request.payload.expectedRevision),
     },
 
+    generativeUi: {
+      async interact(request) {
+        const found = await agentFor(request.payload.sessionId)
+        if ('error' in found) return err(request, found.error)
+        const agent = found.agent
+        const surfaceKey = generativeUiSurfaceKey(request.payload.sessionId, request.payload.surface_id)
+        let committed = committedGenerativeUi.get(surfaceKey)
+        if (committed === undefined) {
+          const projection = foldGenerativeUiSurfaces(agent.session.events as unknown as { type: string; data: JsonValue }[])
+          const restored = projection.surfaces.find(item => item.surface_id === request.payload.surface_id)
+          if (restored === undefined) return ok(request, { status: 'stale' as const, surface_id: request.payload.surface_id, surface_revision: 0 })
+          if (restored.status === 'closed') {
+            return ok(request, { status: 'closed' as const, surface_id: restored.surface_id, surface_revision: restored.revision })
+          }
+          committed = {
+            sessionId: request.payload.sessionId,
+            surface_id: restored.surface_id,
+            surface_revision: restored.revision,
+            surface: restored.surface,
+            app_scope_id: restored.app_scope_id,
+            app_ui_release: { ...restored.app_ui_release },
+            idempotencyKey: restored.surface.idempotency_key ?? restored.surface_id,
+          }
+          committedGenerativeUi.set(surfaceKey, committed)
+        }
+        const interaction = request.payload.interaction
+        if (interaction.surface_id !== committed.surface_id) {
+          return ok(request, { status: 'invalid' as const, surface_id: committed.surface_id, surface_revision: committed.surface_revision, errors: ['surface_id does not match the committed Surface'] })
+        }
+        if (interaction.surface_revision !== committed.surface_revision) {
+          return ok(request, { status: 'stale' as const, surface_id: committed.surface_id, surface_revision: committed.surface_revision })
+        }
+        const projection = foldGenerativeUiSurfaces(agent.session.events as unknown as { type: string; data: JsonValue }[])
+        if (projection.interaction_ids.includes(interaction.idempotency_key)) {
+          return ok(request, { status: 'duplicate' as const, surface_id: committed.surface_id, surface_revision: committed.surface_revision })
+        }
+        const action = committed.surface.actions?.find(candidate => candidate.id === interaction.action_id)
+        if (
+          action === undefined
+          || interaction.component_id.trim() === ''
+          || !surfaceContainsNode(committed.surface.root, interaction.component_id)
+          || interaction.action_kind !== generativeUiInteractionKind(action)
+        ) {
+          return ok(request, { status: 'invalid' as const, surface_id: committed.surface_id, surface_revision: committed.surface_revision, errors: ['unknown action or component'] })
+        }
+        if (agent.acceptExternalInput === undefined) {
+          return ok(request, { status: 'forbidden' as const, surface_id: committed.surface_id, surface_revision: committed.surface_revision, errors: ['Agent runtime does not expose external input'] })
+        }
+        try {
+          const summary = `Generative UI action ${action.event} on ${committed.surface_id}`
+          const message = createUserMessage({
+            content: [{ type: 'text', text: `${summary}. ${JSON.stringify(interaction.payload ?? null)}` }],
+            source: { kind: 'plugin', plugin: 'generative-ui', form: 'notice', summary },
+          })
+          // Keep the Agent receiver intact. The bridge reads the live phase
+          // and inbox from `this`; detaching it into a local function makes
+          // real browser clicks fail with `Cannot read properties of
+          // undefined (reading 'phase')`.
+          agent.acceptExternalInput(
+            {
+              type: 'ui/interaction',
+              payload: {
+                app_scope_id: committed.app_scope_id,
+                app_ui_release: committed.app_ui_release,
+                interaction,
+              } as unknown as JsonValue,
+            },
+            message,
+            'next-turn',
+            true,
+          )
+          return ok(request, { status: 'accepted' as const, surface_id: committed.surface_id, surface_revision: committed.surface_revision })
+        } catch (error: unknown) {
+          return ok(request, { status: 'invalid' as const, surface_id: committed.surface_id, surface_revision: committed.surface_revision, errors: [String(error)] })
+        }
+      },
+      catalog(request) {
+        const design = ctx.get('generativeUiDesign')
+        if (design === undefined) return Promise.resolve(err(request, generativeUiDesignAbsent()))
+        return Promise.resolve(ok(request, design.catalog()))
+      },
+      saveDraft(request) {
+        const design = ctx.get('generativeUiDesign')
+        if (design === undefined) return Promise.resolve(err(request, generativeUiDesignAbsent()))
+        try {
+          return design.saveDraft(
+            request.payload.values,
+            request.payload.component_variants,
+            request.payload.expectedRevision,
+          ).then((value: UiDesignDraft) => ok(request, value)).catch((error: unknown) => generativeUiDesignFailure(request, error))
+        } catch (error: unknown) {
+          return Promise.resolve(generativeUiDesignFailure(request, error))
+        }
+      },
+      validate(request) {
+        const design = ctx.get('generativeUiDesign')
+        if (design === undefined) return Promise.resolve(err(request, generativeUiDesignAbsent()))
+        return Promise.resolve(ok(request, design.validateDraft(
+          request.payload.values,
+          request.payload.component_variants,
+        )))
+      },
+      publish(request) {
+        const design = ctx.get('generativeUiDesign')
+        if (design === undefined) return Promise.resolve(err(request, generativeUiDesignAbsent()))
+        try {
+          return design.publish(request.payload.expectedRevision)
+            .then((value: UiDesignProfile) => ok(request, value))
+            .catch((error: unknown) => generativeUiDesignFailure(request, error))
+        } catch (error: unknown) {
+          return Promise.resolve(generativeUiDesignFailure(request, error))
+        }
+      },
+      rollback(request) {
+        const design = ctx.get('generativeUiDesign')
+        if (design === undefined) return Promise.resolve(err(request, generativeUiDesignAbsent()))
+        try {
+          return design.rollback(request.payload.version, request.payload.expectedRevision)
+            .then((value: UiDesignProfile) => ok(request, value))
+            .catch((error: unknown) => generativeUiDesignFailure(request, error))
+        } catch (error: unknown) {
+          return Promise.resolve(generativeUiDesignFailure(request, error))
+        }
+      },
+    },
+
     credentials: {
       async describe(request) {
         const credentials = ctx.get('credentials')
@@ -3367,6 +3995,50 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       mux(_request, signal) {
         const queue = new FrameQueue<RpcRequest<MuxFrame>>()
         muxQueues.add(queue)
+
+        /**
+         * Replay active durable Surfaces for a session that becomes live after
+         * this mux stream was opened. The initial baseline below covers the
+         * sessions already attached at connection time, but a historical cold
+         * session is only attached when the user opens it. Without this second
+         * path its transcript loads while its committed UI projection remains
+         * absent from the client snapshot.
+         */
+        const pushSurfaceBaseline = (session: Session, requireAgent = true): void => {
+          const agent = ctx.agents.get(session.id)
+          // The Surface projection is restored from the Session Log. Do not
+          // gate this replay on the optional service lookup: a resumed Agent
+          // can already own durable GenUI events while the root Host context
+          // has no `generativeUi` service entry (the service is composed in
+          // the Agent scope). The live `present/update/close` provider still
+          // performs its own capability checks; this path only publishes a
+          // trusted, already-persisted projection.
+          if (requireAgent && agent?.session !== session) return
+          const projection = foldGenerativeUiSurfaces(session.events as unknown as { type: string; data: JsonValue }[])
+          const designProfile = ctx.get('generativeUiDesign')?.catalog().profile
+          for (const restored of projection.surfaces.filter(item => item.status === 'active')) {
+            const committed: CommittedGenerativeUi = {
+              sessionId: session.id,
+              surface_id: restored.surface_id,
+              surface_revision: restored.revision,
+              surface: restored.surface,
+              app_scope_id: restored.app_scope_id,
+              app_ui_release: { ...restored.app_ui_release },
+              idempotencyKey: restored.surface.idempotency_key ?? restored.surface_id,
+              ...designProfile === undefined ? {} : { designProfile },
+            }
+            committedGenerativeUi.set(generativeUiSurfaceKey(session.id, committed.surface_id), committed)
+            queue.push(frame({
+              type: 'generative-ui/surface', sessionId: session.id,
+              surface_id: committed.surface_id,
+              surface_revision: committed.surface_revision,
+              surface: committed.surface,
+              app_scope_id: committed.app_scope_id,
+              app_ui_release: committed.app_ui_release,
+              ...committed.designProfile === undefined ? {} : { designProfile: committed.designProfile },
+            }))
+          }
+        }
         for (const session of ctx.sessions.list()) {
           subscribeSession(queue, session)
         }
@@ -3378,6 +4050,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               questions: pending.questions,
             },
           })
+        }
+        for (const session of ctx.sessions.list()) {
+          pushSurfaceBaseline(session)
         }
         // Refresh recovery: still-pending approval questions replay with their
         // stable rpcId so a reconnecting client can still answer them.
@@ -3431,6 +4106,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           }),
           ctx.on('session/created', (session: Session) => {
             subscribeSession(queue, session)
+            // The Session-created event can precede AgentRegistry registration
+            // during a cold resume. The Surface facts are already scoped to
+            // this Session, so replay them without requiring the Agent lookup
+            // to have won that tiny lifecycle race.
+            pushSurfaceBaseline(session, false)
             // The subscribe frame clears the client's task mirror, and a
             // session born after the stream opened missed the baseline loop.
             // Unowned tasks are visible to it from birth, so without this it
@@ -3646,7 +4326,33 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         return Promise.resolve({ accepted: true })
       }
       const pending = pendingQuestions.get(message.rpcId)
-      if (pending === undefined) return Promise.resolve({ accepted: false, reason: 'not-pending' })
+      if (pending === undefined) {
+        const uiPending = pendingGenerativeUi.get(message.rpcId)
+        if (uiPending === undefined) return Promise.resolve({ accepted: false, reason: 'not-pending' })
+        if (!message.result.ok) {
+          if (message.result.error.code !== 'cancelled') {
+            return Promise.resolve({ accepted: false, reason: 'bad-response' })
+          }
+          claimGenerativeUi(uiPending, 'cancelled')
+          uiPending.reject(new Error('the user cancelled ui_present'))
+          return Promise.resolve({ accepted: true })
+        }
+        const parsed = generativeUiResponsePayloadSchema.safeParse(message.result.value)
+        if (!parsed.success) {
+          return Promise.resolve({ accepted: false, reason: 'bad-response' })
+        }
+        const payload = parsed.data as unknown as {
+          sessionId: SessionId
+          surface_id: string
+          interaction: UiInteraction
+        }
+        if (!matchesGenerativeUi(payload, uiPending)) {
+          return Promise.resolve({ accepted: false, reason: 'bad-response' })
+        }
+        claimGenerativeUi(uiPending, 'interacted')
+        uiPending.resolve(payload.interaction)
+        return Promise.resolve({ accepted: true })
+      }
       if (!message.result.ok) {
         if (message.result.error.code !== 'cancelled') {
           return Promise.resolve({ accepted: false, reason: 'bad-response' })

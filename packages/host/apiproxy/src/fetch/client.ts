@@ -67,6 +67,13 @@ import {
   subagentListValueSchema,
   subagentPromptValueSchema,
 } from '../api/subagents.schema.ts'
+import {
+  generativeUiCatalogValueSchema,
+  generativeUiDraftValueSchema,
+  generativeUiProfileValueSchema,
+  generativeUiReceiptValueSchema,
+  generativeUiValidationValueSchema,
+} from '../api/generative-ui.schema.ts'
 
 /**
  * Client consumption face of the contract (shape a): same domain tree as ApiProxy, but unary
@@ -151,6 +158,14 @@ export interface IApiClient {
     replace(payload: RequestPayload<'settings.replace'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'settings.replace'>>>
     mutate(payload: RequestPayload<'settings.mutate'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'settings.mutate'>>>
   }
+  generativeUi: {
+    interact(payload: RequestPayload<'generativeUi.interact'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'generativeUi.interact'>>>
+    catalog(payload: RequestPayload<'generativeUi.catalog'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'generativeUi.catalog'>>>
+    saveDraft(payload: RequestPayload<'generativeUi.saveDraft'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'generativeUi.saveDraft'>>>
+    validate(payload: RequestPayload<'generativeUi.validate'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'generativeUi.validate'>>>
+    publish(payload: RequestPayload<'generativeUi.publish'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'generativeUi.publish'>>>
+    rollback(payload: RequestPayload<'generativeUi.rollback'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'generativeUi.rollback'>>>
+  }
   credentials: {
     describe(payload: RequestPayload<'credentials.describe'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'credentials.describe'>>>
     set(payload: RequestPayload<'credentials.set'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'credentials.set'>>>
@@ -216,6 +231,12 @@ const UNARY_VALUE_SCHEMAS: { [K in keyof RpcMethodMap]: z.ZodType<Wire<ResponseV
   'settings.update': settingsUpdateValueSchema,
   'settings.replace': settingsReplaceValueSchema,
   'settings.mutate': settingsMutateValueSchema,
+  'generativeUi.interact': generativeUiReceiptValueSchema,
+  'generativeUi.catalog': generativeUiCatalogValueSchema,
+  'generativeUi.saveDraft': generativeUiDraftValueSchema,
+  'generativeUi.validate': generativeUiValidationValueSchema,
+  'generativeUi.publish': generativeUiProfileValueSchema,
+  'generativeUi.rollback': generativeUiProfileValueSchema,
   'credentials.describe': credentialsDescribeValueSchema,
   'credentials.set': credentialsSetValueSchema,
   'credentials.unset': credentialsUnsetValueSchema,
@@ -486,6 +507,15 @@ export abstract class AbstractApiClient implements IApiClient {
     update: (payload, signal) => this.callUnary('settings.update', payload, signal),
     replace: (payload, signal) => this.callUnary('settings.replace', payload, signal),
     mutate: (payload, signal) => this.callUnary('settings.mutate', payload, signal),
+  }
+
+  readonly generativeUi: IApiClient['generativeUi'] = {
+    interact: (payload, signal) => this.callUnary('generativeUi.interact', payload, signal),
+    catalog: (payload, signal) => this.callUnary('generativeUi.catalog', payload, signal),
+    saveDraft: (payload, signal) => this.callUnary('generativeUi.saveDraft', payload, signal),
+    validate: (payload, signal) => this.callUnary('generativeUi.validate', payload, signal),
+    publish: (payload, signal) => this.callUnary('generativeUi.publish', payload, signal),
+    rollback: (payload, signal) => this.callUnary('generativeUi.rollback', payload, signal),
   }
 
   readonly credentials: IApiClient['credentials'] = {

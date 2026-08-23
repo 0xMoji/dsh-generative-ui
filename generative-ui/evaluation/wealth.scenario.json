@@ -1,0 +1,8 @@
+{
+  "id": "wealth-allocation-review",
+  "intent": "Compare portfolio allocation and recent performance, then let the user choose whether to rebalance.",
+  "domain": "wealth",
+  "required_capabilities": ["metric", "chart", "progress", "table", "approval"],
+  "preferred_placement": "workspace",
+  "acceptance": ["comparison is legible", "risk or drift is explained", "rebalance requires confirmation"]
+}

@@ -16,6 +16,7 @@ import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools/presen
 import type { RpcError, RpcId, RpcRequest } from './rpc.ts'
 import type { JobView } from './jobs.ts'
 import type { WorkspaceView } from './workspace.ts'
+import type { UiDesignProfile, UiSurfaceFrame, UiSurfaceSpec } from '@deepseek-ai/dsh-generative-ui/types'
 
 // Client-side consumers take the render-intent vocabulary from the contract;
 // dsh-tools remains its owner.
@@ -64,7 +65,7 @@ export interface EventsApi {
 
 /**
  * Mux stream frames: raw session-event passthrough + control frames +
- * approval/question frames (requested = answerable server-request, the rest are pure pushes).
+ * approval/question/Generative UI frames (requested = answerable server-request, the rest are pure pushes).
  */
 export type MuxFrame =
   | { type: 'session/event'; sessionId: SessionId; event: SessionEvent; view?: ToolEventView }
@@ -73,6 +74,19 @@ export type MuxFrame =
   | { type: 'approval/resolved'; sessionId: SessionId; approvalId: ApprovalRequestId; outcome: ApprovalOutcome }
   | { type: 'question/requested'; sessionId: SessionId; questions: AskUserQuestionItem[] }
   | { type: 'question/resolved'; sessionId: SessionId; questionRpcId: RpcId; outcome: 'answered' | 'cancelled' }
+  | {
+    type: 'generative-ui/requested'
+    sessionId: SessionId
+    surface: UiSurfaceSpec
+    surfaceRevision: number
+    /** Host-resolved, version-pinned design profile; never model-authored. */
+    designProfile?: UiDesignProfile
+  }
+  | { type: 'generative-ui/resolved'; sessionId: SessionId; generativeUiRpcId: RpcId; surfaceId: string; outcome: 'interacted' | 'cancelled' }
+  /** Committed Surface projection; unlike requested, this remains after tool settlement and reconnect. */
+  | ({ type: 'generative-ui/surface'; sessionId: SessionId } & UiSurfaceFrame)
+  /** Explicit removal from the active Surface projection; the Session event remains durable. */
+  | { type: 'generative-ui/surface-closed'; sessionId: SessionId; surface_id: string; surface_revision: number; reason: 'completed' | 'cancelled' | 'replaced' | 'fallback' }
   /**
    * Complete transient inbox state after every enqueue, mutation, claim, or
    * discard. Pending work is not model-visible and therefore has no durable
