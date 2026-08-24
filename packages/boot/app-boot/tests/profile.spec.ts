@@ -163,7 +163,8 @@ describe('loadProfile', () => {
     rmSync(join(dir, PROFILE_PATCH_FILENAME))
     expect(loadProfile('t', 'demo', anchor, home).patches).toEqual([])
     const id = readProfileManifest('t', dir).dsh?.profile?.id
-    writeProfileManifest(dir, { name: 'bare', dsh: { profile: { id } } })
+    if (id === undefined) writeProfileManifest(dir, { name: 'bare' })
+    else writeProfileManifest(dir, { name: 'bare', dsh: { profile: { id } } })
     const bare = loadProfile('t', 'demo', anchor, home)
     expect(bare.layers).toEqual([])
     expect(bare.id).toBe(id)

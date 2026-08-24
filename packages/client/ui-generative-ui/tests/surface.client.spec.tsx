@@ -3,15 +3,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { PendingWait } from '@deepseek-ai/dsh-client-runtime/client'
-import type { ClientResponse, RpcReceipt, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ClientResponse, RpcReceipt, RpcResult, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { RpcId } from '@deepseek-ai/dsh-client-connection/client'
-import type { UiDesignProfile, UiSurfaceFrame, UiSurfaceSpec } from '@deepseek-ai/dsh-generative-ui/types'
+import type { UiDesignProfile, UiInteraction, UiReceipt, UiSurfaceFrame, UiSurfaceSpec } from '@deepseek-ai/dsh-generative-ui/types'
 import { GenerativeSurface } from '../src/client/GenerativeSurface.tsx'
 import { GenerativeWorkspaceView } from '../src/client/GenerativeWorkspaceView.tsx'
 import { latestSurfacePresentCallId, surfaceFromUpdateArgsRaw, surfaceIdFromArgsRaw } from '../src/client/GenerativeUiToolview.tsx'
 import { apply, inject } from '../src/client/index.ts'
 
 const SID = 'session-1' as SessionId
+
+const acceptedInteraction = (_interaction: UiInteraction): Promise<RpcResult<UiReceipt>> => Promise.resolve({
+  ok: true as const,
+  value: { status: 'accepted' as const, surface_id: 'test-surface', surface_revision: 1 },
+})
+
+const acceptedTransport = (input: { surface_id: string; interaction: UiInteraction }): Promise<RpcResult<UiReceipt>> =>
+  acceptedInteraction(input.interaction)
 
 const surface: UiSurfaceSpec = {
   protocol_version: '0.1',
@@ -208,7 +216,7 @@ describe('GenerativeSurface', () => {
       protocol_version: '0.1',
       surface_id: 'accounting-workspace',
       component_pack: { id: 'office', version: '0.1' },
-      presentation: { placement: 'workspace' },
+      presentation: { placement: 'workspace', fallback_text: 'Workspace fallback' },
       root: {
         type: 'Stack',
         id: 'workspace-root',
@@ -248,7 +256,7 @@ describe('GenerativeSurface', () => {
       values: { 'style.preset': 'minimal', 'color.brand': 'violet-600', 'color.surface': 'zinc-50', 'radius.card': 'small', 'density.control': 'compact', 'motion.enabled': false },
       component_variants: {}, validation_digest: 'digest-1',
     }
-    const respondInteraction = vi.fn(() => Promise.resolve({ ok: true as const, value: { status: 'accepted' as const } }))
+    const respondInteraction = vi.fn(acceptedInteraction)
     render(<GenerativeSurface surface={production} surfaceRevision={3} designProfile={profile} respondInteraction={respondInteraction} />)
 
     expect(screen.getByText('现金余额')).toBeTruthy()
@@ -277,7 +285,7 @@ describe('GenerativeSurface', () => {
       ] },
       actions: [{ id: 'submit', label: '提交补证信息', kind: 'agent', event: 'evidence.submit' }],
     }
-    const respondInteraction = vi.fn(() => Promise.resolve({ ok: true as const, value: { status: 'accepted' as const } }))
+    const respondInteraction = vi.fn(acceptedInteraction)
     render(<GenerativeSurface surface={formSurface} respondInteraction={respondInteraction} />)
 
     fireEvent.change(screen.getByLabelText('业务目的'), { target: { value: '客户研讨会' } })
@@ -299,10 +307,15 @@ describe('GenerativeSurface', () => {
     const useSession = ((select: (snapshot: { surfaces: UiSurfaceFrame[] }) => unknown) => (
       select({ surfaces: [workspaceSurface] })
     )) as never
+    const workspaceProps = {
+      useSession,
+      sessionId: SID,
+      useProjection: vi.fn(),
+    } as unknown as Parameters<typeof GenerativeWorkspaceView>[0]
     render(<GenerativeWorkspaceView
-      {...{ useSession, sessionId: SID, useProjection: vi.fn() } as never}
-      t={(key => key === 'workspace' ? 'Generative UI Workspace' : key) as never}
-      generativeUiInteract={vi.fn(() => Promise.resolve({ ok: true as const, value: { status: 'accepted' as const } }))}
+      {...workspaceProps}
+      t={((key: string) => key === 'workspace' ? 'Generative UI Workspace' : key) as never}
+      generativeUiInteract={vi.fn(acceptedTransport)}
     />)
     expect(screen.getByRole('main', { name: 'Generative UI Workspace' })).toBeTruthy()
     expect(screen.getByText('费用审核')).toBeTruthy()
@@ -339,7 +352,7 @@ describe('GenerativeSurface', () => {
       values: { 'style.preset': 'modern', 'color.brand': '#f97316', 'color.surface': '#fff7ed', 'radius.card': 'medium', 'density.control': 'comfortable', 'motion.enabled': true },
       component_variants: { Metric: 'emphasis', Chart: 'compact', Table: 'dense', Button: 'danger' }, validation_digest: 'digest-variants',
     }
-    render(<GenerativeSurface surface={variantSurface} designProfile={profile} respondInteraction={vi.fn(() => Promise.resolve({ ok: true as const, value: { status: 'accepted' as const } }))} />)
+    render(<GenerativeSurface surface={variantSurface} designProfile={profile} respondInteraction={vi.fn(acceptedInteraction)} />)
     const root = document.querySelector('[data-generative-ui-surface="variant-surface"]')
     expect(root?.getAttribute('style')).toContain('--genui-brand: #f97316')
     expect(root?.querySelector('[data-component="Metric"]')?.getAttribute('data-variant')).toBe('emphasis')
@@ -363,7 +376,7 @@ describe('GenerativeSurface', () => {
         { type: 'Button', id: 'button', props: { label: 'Review' }, action_id: 'review' },
       ] },
       actions: [{ id: 'review', label: 'Review', kind: 'local', event: 'review.open' }],
-    }} designProfile={darkProfile} respondInteraction={vi.fn(() => Promise.resolve({ ok: true as const, value: { status: 'accepted' as const } }))} />)
+    }} designProfile={darkProfile} respondInteraction={vi.fn(acceptedInteraction)} />)
     const root = document.querySelector('[data-generative-ui-surface="dark-surface"]')
     expect(root?.getAttribute('data-contrast')).toBe('dark')
     expect(root?.getAttribute('style')).toContain('--genui-text: #f8fafc')

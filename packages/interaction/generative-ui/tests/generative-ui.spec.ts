@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SessionStore from '@deepseek-ai/dsh-session'
+import type { JsonValue } from '@deepseek-ai/dsh-session/types'
 import GenerativeUiService, {
   GENERATIVE_UI_EVENT_DESCRIPTORS,
   GENERATIVE_UI_EVENT_TYPES,
@@ -46,6 +47,8 @@ const receipt: UiPresentReceipt = {
   app_scope_id: 'app-local',
   app_ui_release: { release_id: 'release-1', digest: 'sha256:release-1' },
 }
+
+const asJson = (value: unknown): JsonValue => value as JsonValue
 
 describe('GenerativeUiService', () => {
   it('registers the durable event descriptors when DSH SessionStore is composed', async () => {
@@ -119,16 +122,16 @@ describe('GenerativeUiService', () => {
         expect(query).toMatchObject({ intent: 'monthly close', placement: 'workspace', limit: 8 })
         return {
           protocol_version: '0.1',
-          component_packs: [{ id: 'office', version: '0.1.0', components: [{ type: 'Metric', description: 'decision value', props: ['label', 'value'], events: [], states: ['default'], variants: ['default'], fallback: 'text fallback' }] }],
-          placements: ['workspace'],
+          component_pack: { id: 'office', version: '0.1.0' },
+          placement: ['workspace'],
+          components: [{ type: 'Metric', description: 'decision value', props: ['label', 'value'], events: [], states: ['default'], variants: ['default'], fallback: 'text fallback' }],
           limits: { max_nodes: 200, max_depth: 8 },
-          design_profile: { profile_id: 'opaque', version: '1' },
         }
       },
     })
 
     await expect(ctx.generativeUi.catalog({ intent: 'monthly close', placement: 'workspace', limit: 8 }))
-      .resolves.toMatchObject({ component_packs: [{ id: 'office' }], placements: ['workspace'] })
+      .resolves.toMatchObject({ component_pack: { id: 'office' }, placement: ['workspace'] })
   })
 })
 
@@ -187,20 +190,20 @@ describe('Generative UI durable Surface projection', () => {
     const changed: UiSurfaceSpec = { ...surface, title: 'Updated review' }
     const event = {
       type: GENERATIVE_UI_EVENT_TYPES.created,
-      data: { ...binding, surface_id: surface.surface_id, revision: 1, surface },
+      data: asJson({ ...binding, surface_id: surface.surface_id, revision: 1, surface }),
     }
     const interactionEvent = {
       type: GENERATIVE_UI_EVENT_TYPES.interaction,
-      data: {
+      data: asJson({
         ...binding,
         interaction: { ...interaction, surface_revision: 2 },
-      },
+      }),
     }
     const folded = foldGenerativeUiSurfaces([
       event,
       {
         type: GENERATIVE_UI_EVENT_TYPES.updated,
-        data: { ...binding, surface_id: surface.surface_id, base_revision: 1, revision: 2, surface: changed },
+        data: asJson({ ...binding, surface_id: surface.surface_id, base_revision: 1, revision: 2, surface: changed }),
       },
       interactionEvent,
       interactionEvent,
@@ -210,26 +213,39 @@ describe('Generative UI durable Surface projection', () => {
   })
 
   it('rejects stale interactions and release rebinding during replay', () => {
-    const created = { type: GENERATIVE_UI_EVENT_TYPES.created, data: { ...binding, surface_id: surface.surface_id, revision: 1, surface } }
+    const created = {
+      type: GENERATIVE_UI_EVENT_TYPES.created,
+      data: asJson({ ...binding, surface_id: surface.surface_id, revision: 1, surface }),
+    }
     expect(() => foldGenerativeUiSurfaces([
       created,
       {
         type: GENERATIVE_UI_EVENT_TYPES.interaction,
-        data: { ...binding, interaction: { ...interaction, surface_revision: 2 } },
+        data: asJson({ ...binding, interaction: { ...interaction, surface_revision: 2 } }),
       },
     ])).toThrow(/stale Surface revision/)
     expect(() => foldGenerativeUiSurfaces([
       created,
       {
         type: GENERATIVE_UI_EVENT_TYPES.updated,
-        data: { ...binding, app_ui_release: { release_id: 'release-2', digest: 'sha256:release-2' }, surface_id: surface.surface_id, base_revision: 1, revision: 2, surface },
+        data: asJson({
+          ...binding,
+          app_ui_release: { release_id: 'release-2', digest: 'sha256:release-2' },
+          surface_id: surface.surface_id,
+          base_revision: 1,
+          revision: 2,
+          surface,
+        }),
       },
     ])).toThrow(/changed release binding/)
   })
 
   it('closes a Surface as a durable terminal state and ignores duplicate close events', () => {
-    const created = { type: GENERATIVE_UI_EVENT_TYPES.created, data: { ...binding, surface_id: surface.surface_id, revision: 1, surface } }
-    const closed = { type: GENERATIVE_UI_EVENT_TYPES.closed, data: { ...binding, surface_id: surface.surface_id, revision: 1, reason: 'completed' } }
+    const created = {
+      type: GENERATIVE_UI_EVENT_TYPES.created,
+      data: asJson({ ...binding, surface_id: surface.surface_id, revision: 1, surface }),
+    }
+    const closed = { type: GENERATIVE_UI_EVENT_TYPES.closed, data: asJson({ ...binding, surface_id: surface.surface_id, revision: 1, reason: 'completed' }) }
     const folded = foldGenerativeUiSurfaces([created, closed, closed])
     expect(folded.surfaces).toMatchObject([{ surface_id: surface.surface_id, revision: 1, status: 'closed', close_reason: 'completed' }])
   })

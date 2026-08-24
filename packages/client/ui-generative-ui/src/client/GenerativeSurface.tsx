@@ -427,9 +427,11 @@ function profileColor(value: JsonValue | undefined, presets: Record<string, stri
 function isDarkHex(color: string): boolean {
   const match = /^#([\da-f]{6})$/iu.exec(color)
   if (match === null) return false
-  const channels = [0, 2, 4].map(offset => Number.parseInt(match[1].slice(offset, offset + 2), 16) / 255)
+  const hex = match[1]
+  if (hex === undefined) return false
+  const channels = [0, 2, 4].map(offset => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255)
   const linear = channels.map(channel => channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
-  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2] < 0.22
+  return 0.2126 * (linear[0] ?? 0) + 0.7152 * (linear[1] ?? 0) + 0.0722 * (linear[2] ?? 0) < 0.22
 }
 
 function profileStyle(profile: UiDesignProfile | undefined): CSSProperties {

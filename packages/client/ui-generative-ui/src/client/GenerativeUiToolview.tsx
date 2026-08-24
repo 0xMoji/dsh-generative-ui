@@ -1,11 +1,14 @@
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { PendingWait } from '@deepseek-ai/dsh-client-runtime/client'
-import type { UiSurfaceSpec } from '@deepseek-ai/dsh-generative-ui/types'
+import type { RpcResult } from '@deepseek-ai/dsh-api-remotes/client'
+import type { UiInteraction, UiReceipt, UiSurfaceSpec } from '@deepseek-ai/dsh-generative-ui/types'
 import { GenerativeSurface } from './GenerativeSurface.tsx'
 import surfaceCss from './GenerativeSurface.module.css'
 
-type GenerativeUiRowProps = ToolCallViewProps & PropsLocale<'conversation'>
+type GenerativeUiRowProps = ToolCallViewProps & PropsLocale<'conversation'> & {
+  generativeUiInteract: (input: { surface_id: string; interaction: UiInteraction }) => Promise<RpcResult<UiReceipt>>
+}
 
 function readSurfaceId(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null) return undefined

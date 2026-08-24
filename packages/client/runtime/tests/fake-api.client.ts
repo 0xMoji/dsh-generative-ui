@@ -267,6 +267,7 @@ export class FakeApiClient implements IApiClient {
 
   /** Generative UI is not exercised by runtime tests; keep the carrier face complete. */
   readonly generativeUi: IApiClient['generativeUi'] = {
+    interact: payload => this.record('generativeUi.interact', payload, Promise.resolve(ok(undefined as never))),
     catalog: payload => this.record('generativeUi.catalog', payload, Promise.resolve(ok(undefined as never))),
     saveDraft: payload => this.record('generativeUi.saveDraft', payload, Promise.resolve(ok(undefined as never))),
     validate: payload => this.record('generativeUi.validate', payload, Promise.resolve(ok(undefined as never))),

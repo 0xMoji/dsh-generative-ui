@@ -118,6 +118,7 @@ function scriptedApi(overrides: {
       ...overrides.settings,
     },
     generativeUi: {
+      interact: err,
       catalog: err,
       saveDraft: err,
       validate: err,
